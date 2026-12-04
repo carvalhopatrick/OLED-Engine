@@ -659,136 +659,184 @@ IsMediaActivelyPlayingRaw(hwnd, pid, exeName, cachedTitle := "") {
 }
 
 QueryGsmtcPlaybackState(targetExe) {
-    global LiveStatusFast
-    static cache := Map()
-    key := StrLower(targetExe)
-    now := A_TickCount
-    if (cache.Has(key) && (now - cache[key].tick) < (LiveStatusFast ? 300 : 700)) {    ; [live-fast]
-        return cache[key].state
-    }
-    st := QueryGsmtcPlaybackStateRaw(targetExe)
-    cache[key] := { tick: now, state: st }
-    return st
+    return MediaSessionMonitor.PlaybackState(targetExe)
 }
 
-QueryGsmtcPlaybackStateRaw(targetExe) {
-    ; Returns 4 if Playing, 5 if Paused, 3 if Stopped, 0 if unknown/unavailable
-    static hCombase := DllCall("LoadLibrary", "Str", "combase.dll", "Ptr")
-    if !hCombase {
-        return 0
+class MediaSessionMonitor {
+    static Manager := 0
+    static Operation := 0
+    static AsyncInfo := 0
+    static RequestStarted := 0
+    static CancelRequested := false
+    static Busy := false
+    static NextCheck := 0
+    static Snapshot := Map()
+
+    static PlaybackState(targetExe) {
+        global LiveStatusFast
+        now := A_TickCount
+        if (!this.Busy && now >= this.NextCheck) {
+            this.Busy := true
+            try {
+                this.Refresh(now, LiveStatusFast ? 300 : 700)
+            } catch {
+                this.Snapshot := Map()
+                this.NextCheck := A_TickCount + 10000
+                this.Manager := 0
+            } finally {
+                this.Busy := false
+            }
+        }
+
+        target := StrLower(targetExe)
+        base := RegExReplace(target, "\.exe$")
+        if (target = "") {
+            return 0
+        }
+
+        state := 0
+        for appId, playback in this.Snapshot {
+            if (InStr(appId, target)
+                || (base != "" && RegExMatch(appId, "(^|[^a-z0-9])\Q" base "\E([^a-z0-9]|$)"))
+                || (base = "msedge" && RegExMatch(appId, "(^|[^a-z0-9])edge([^a-z0-9]|$)"))
+                || (base = "stremio" && InStr(appId, "stremio"))) {
+                if (playback = 4) {
+                    return 4
+                }
+                state := playback
+            }
+        }
+        return state
     }
 
-    targetLow := StrLower(targetExe)
-    targetBase := RegExReplace(targetLow, "\.exe$", "")
-    foundState := 0
-    hStr := 0
-    pFactory := 0
-    pAsyncOp := 0
-    pAsyncInfo := 0
-    pMgr := 0
-    pSessions := 0
-
-    try {
-        className := "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager"
-        if (DllCall("combase\WindowsCreateString", "WStr", className, "UInt", StrLen(className), "Ptr*", &hStr, "Int") != 0 || !hStr) {
-            return 0
+    static Refresh(now, interval) {
+        this.NextCheck := now + interval
+        if this.Manager {
+            this.Snapshot := this.ReadSessions()
+            return
         }
 
-        iidStatics := Buffer(16, 0)
-        DllCall("ole32\CLSIDFromString", "Str", "{2050c4ee-11a0-57de-aed7-c97c70338245}", "Ptr", iidStatics.Ptr)
-        if (DllCall("combase\RoGetActivationFactory", "Ptr", hStr, "Ptr", iidStatics.Ptr, "Ptr*", &pFactory, "Int") != 0 || !pFactory) {
-            return 0
-        }
-
-        ; RequestAsync() -> vtable index 6
-        if (ComCall(6, pFactory, "Ptr*", &pAsyncOp, "Int") != 0 || !pAsyncOp) {
-            return 0
-        }
-
-        iidAsyncInfo := Buffer(16, 0)
-        DllCall("ole32\CLSIDFromString", "Str", "{00000036-0000-0000-C000-000000000046}", "Ptr", iidAsyncInfo.Ptr)
-        if (ComCall(0, pAsyncOp, "Ptr", iidAsyncInfo.Ptr, "Ptr*", &pAsyncInfo, "Int") != 0 || !pAsyncInfo) {
-            return 0
+        if !this.Operation {
+            this.StartRequest(now)
+            return
         }
 
         status := 0
-        Loop 5 {
-            ComCall(7, pAsyncInfo, "Int*", &status)
-            if (status != 0) {
-                break
+        ComCall(7, this.AsyncInfo, "Int*", &status)
+        if (status = 0) {
+            ; Retain the request until it finishes, even after asking Windows to cancel it.
+            if (!this.CancelRequested && now - this.RequestStarted >= 15000) {
+                this.CancelRequested := true
+                try ComCall(9, this.AsyncInfo)
             }
-            Sleep(2)
-        }
-        if (status != 1) {
-            return 0
+            return
         }
 
-        ; GetResults() -> vtable index 8
-        if (ComCall(8, pAsyncOp, "Ptr*", &pMgr, "Int") != 0 || !pMgr) {
-            return 0
+        try {
+            if (status = 1) {
+                ComCall(8, this.Operation, "Ptr*", &manager := 0)
+                this.Manager := ComValue(13, manager, 1)
+            }
+        } finally {
+            try ComCall(10, this.AsyncInfo)
+            this.AsyncInfo := 0
+            this.Operation := 0
         }
 
-        ; GetSessions() -> vtable index 7
-        if (ComCall(7, pMgr, "Ptr*", &pSessions, "Int") = 0 && pSessions) {
-            count := 0
-            ComCall(7, pSessions, "UInt*", &count)
-            Loop count {
-                pSess := 0
-                if (ComCall(6, pSessions, "UInt", A_Index - 1, "Ptr*", &pSess, "Int") = 0 && pSess) {
-                    hAppId := 0
-                    appIdStr := ""
-                    if (ComCall(6, pSess, "Ptr*", &hAppId, "Int") = 0 && hAppId) {
-                        len := 0
-                        pRaw := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hAppId, "UInt*", &len, "Ptr")
-                        if pRaw {
-                            appIdStr := StrLower(StrGet(pRaw, len, "UTF-16"))
-                        }
-                        DllCall("combase\WindowsDeleteString", "Ptr", hAppId)
-                    }
+        if this.Manager {
+            this.Snapshot := this.ReadSessions()
+        } else {
+            this.NextCheck := now + 10000
+        }
+    }
 
-                    isMatch := (appIdStr != "") && (
-                        InStr(appIdStr, targetLow)
-                        || (targetBase != "" && RegExMatch(appIdStr, "(^|[^a-z0-9])\Q" targetBase "\E([^a-z0-9]|$)"))
-                        || (targetBase = "msedge" && RegExMatch(appIdStr, "(^|[^a-z0-9])edge([^a-z0-9]|$)"))
-                        || (targetBase = "stremio" && InStr(appIdStr, "stremio"))
-                    )
+    static StartRequest(now) {
+        className := "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager"
+        factoryId := Buffer(16)
+        asyncInfoId := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "WStr", "{2050c4ee-11a0-57de-aed7-c97c70338245}", "Ptr", factoryId, "HRESULT")
+        DllCall("ole32\CLSIDFromString", "WStr", "{00000036-0000-0000-C000-000000000046}", "Ptr", asyncInfoId, "HRESULT")
+        DllCall("combase\WindowsCreateString", "WStr", className, "UInt", StrLen(className), "Ptr*", &hClass := 0, "HRESULT")
+        try {
+            DllCall("combase\RoGetActivationFactory", "Ptr", hClass, "Ptr", factoryId, "Ptr*", &pFactory := 0, "HRESULT")
+            factory := ComValue(13, pFactory, 1)
+            ComCall(6, factory, "Ptr*", &pOperation := 0)
+            this.Operation := ComValue(13, pOperation, 1)
+            this.RequestStarted := now
+            this.CancelRequested := false
+            try {
+                ComCall(0, this.Operation, "Ptr", asyncInfoId, "Ptr*", &pAsyncInfo := 0)
+                this.AsyncInfo := ComValue(13, pAsyncInfo, 1)
+            } catch {
+                ; A request whose status cannot be read stays disabled until app exit.
+                this.NextCheck := 0x7FFFFFFFFFFFFFFF
+            }
+        } finally {
+            DllCall("combase\WindowsDeleteString", "Ptr", hClass)
+        }
+    }
 
-                    if isMatch {
-                        pInfo := 0
-                        if (ComCall(9, pSess, "Ptr*", &pInfo, "Int") = 0 && pInfo) {
-                            pbStatus := 0
-                            ComCall(7, pInfo, "Int*", &pbStatus)
-                            if (pbStatus = 4) {
-                                foundState := 4
-                            } else if (foundState != 4 && (pbStatus = 5 || pbStatus = 3)) {
-                                foundState := pbStatus
-                            }
-                            ObjRelease(pInfo)
-                        }
-                    }
-                    ObjRelease(pSess)
-                    if (foundState = 4) {
-                        break
-                    }
+    static ReadSessions() {
+        result := Map()
+        ComCall(7, this.Manager, "Ptr*", &pSessions := 0)
+        if !pSessions {
+            return result
+        }
+        sessions := ComValue(13, pSessions, 1)
+        ComCall(7, sessions, "UInt*", &count := 0)
+        Loop count {
+            try {
+                ComCall(6, sessions, "UInt", A_Index - 1, "Ptr*", &pSession := 0)
+                if !pSession {
+                    continue
+                }
+                session := ComValue(13, pSession, 1)
+                ComCall(6, session, "Ptr*", &hAppId := 0)
+                if !hAppId {
+                    continue
+                }
+                try {
+                    raw := DllCall("combase\WindowsGetStringRawBuffer", "Ptr", hAppId, "UInt*", &length := 0, "Ptr")
+                    appId := raw && length ? StrLower(StrGet(raw, length, "UTF-16")) : ""
+                } finally {
+                    DllCall("combase\WindowsDeleteString", "Ptr", hAppId)
+                }
+                if (appId = "" || result.Get(appId, 0) = 4) {
+                    continue
+                }
+                ComCall(9, session, "Ptr*", &pInfo := 0)
+                if !pInfo {
+                    continue
+                }
+                info := ComValue(13, pInfo, 1)
+                ComCall(7, info, "Int*", &status := 0)
+                if (status = 4 || status = 5 || status = 3) {
+                    result[appId] := status
                 }
             }
         }
-    } finally {
-        if pSessions
-            try ObjRelease(pSessions)
-        if pMgr
-            try ObjRelease(pMgr)
-        if pAsyncInfo
-            try ObjRelease(pAsyncInfo)
-        if pAsyncOp
-            try ObjRelease(pAsyncOp)
-        if pFactory
-            try ObjRelease(pFactory)
-        if hStr
-            try DllCall("combase\WindowsDeleteString", "Ptr", hStr)
+        return result
     }
-    return foundState
+
+    static Shutdown() {
+        this.NextCheck := 0x7FFFFFFFFFFFFFFF
+        this.Snapshot := Map()
+        if this.AsyncInfo {
+            try {
+                ComCall(7, this.AsyncInfo, "Int*", &status := 0)
+                if (status = 0) {
+                    ComCall(9, this.AsyncInfo)
+                } else {
+                    ComCall(10, this.AsyncInfo)
+                }
+            }
+        }
+        this.AsyncInfo := 0
+        this.Operation := 0
+        this.Manager := 0
+    }
 }
+
 IsSilentMediaPlayerActive(hwnd, exeName, title) {
     exeLow := StrLower(exeName)
     ; MPC-HC / MPC-BE: shows "Playing" in status bar or active media filename in title
@@ -831,16 +879,19 @@ HasActiveAudioSession(targetPid, targetExe, maxAgeMs := 800) {
         pDevice := 0
         ComCall(4, enumerator, "UInt", 0, "UInt", 1, "Ptr*", &pDevice)
         if pDevice {
+            device := ComValue(13, pDevice, 1)
             iidMgr2 := Buffer(16, 0)
             DllCall("ole32\CLSIDFromString", "Str", "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}", "Ptr", iidMgr2.Ptr)
             pMgr := 0
-            ComCall(3, pDevice, "Ptr", iidMgr2.Ptr, "UInt", 23, "Ptr", 0, "Ptr*", &pMgr)
+            ComCall(3, device, "Ptr", iidMgr2.Ptr, "UInt", 23, "Ptr", 0, "Ptr*", &pMgr)
             if pMgr {
+                mgr := ComValue(13, pMgr, 1)
                 pEnum := 0
-                ComCall(5, pMgr, "Ptr*", &pEnum)
+                ComCall(5, mgr, "Ptr*", &pEnum)
                 if pEnum {
+                    enum := ComValue(13, pEnum, 1)
                     count := 0
-                    ComCall(3, pEnum, "Int*", &count)
+                    ComCall(3, enum, "Int*", &count)
                     iidCtrl2 := Buffer(16, 0)
                     DllCall("ole32\CLSIDFromString", "Str", "{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}", "Ptr", iidCtrl2.Ptr)
                     iidMeter := Buffer(16, 0)
@@ -848,15 +899,17 @@ HasActiveAudioSession(targetPid, targetExe, maxAgeMs := 800) {
 
                     Loop count {
                         pCtrl := 0
-                        ComCall(4, pEnum, "Int", A_Index - 1, "Ptr*", &pCtrl)
+                        ComCall(4, enum, "Int", A_Index - 1, "Ptr*", &pCtrl)
                         if pCtrl {
+                            ctrl := ComValue(13, pCtrl, 1)
                             state := 0
-                            ComCall(3, pCtrl, "Int*", &state)
+                            ComCall(3, ctrl, "Int*", &state)
                             if (state = 1) {
                                 pCtrl2 := 0
-                                if (ComCall(0, pCtrl, "Ptr", iidCtrl2.Ptr, "Ptr*", &pCtrl2, "Int") = 0 && pCtrl2) {
+                                if (ComCall(0, ctrl, "Ptr", iidCtrl2.Ptr, "Ptr*", &pCtrl2, "Int") = 0 && pCtrl2) {
+                                    ctrl2 := ComValue(13, pCtrl2, 1)
                                     sPid := 0
-                                    ComCall(14, pCtrl2, "UInt*", &sPid)
+                                    ComCall(14, ctrl2, "UInt*", &sPid)
                                     matched := (sPid = targetPid)
                                     if (!matched && sPid > 0) {
                                         sExe := ""
@@ -867,32 +920,37 @@ HasActiveAudioSession(targetPid, targetExe, maxAgeMs := 800) {
                                     }
                                     if matched {
                                         pMeter := 0
-                                        if (ComCall(0, pCtrl, "Ptr", iidMeter.Ptr, "Ptr*", &pMeter, "Int") = 0 && pMeter) {
+                                        if (ComCall(0, ctrl, "Ptr", iidMeter.Ptr, "Ptr*", &pMeter, "Int") = 0 && pMeter) {
+                                            meter := ComValue(13, pMeter, 1)
                                             peak := 0.0
-                                            ComCall(3, pMeter, "Float*", &peak)
+                                            ComCall(3, meter, "Float*", &peak)
                                             if (peak > 0.0001) {
                                                 isActive := true
                                             }
-                                            ObjRelease(pMeter)
+                                            meter := 0
                                         } else {
                                             isActive := true
                                         }
                                     }
-                                    ObjRelease(pCtrl2)
+                                    ctrl2 := 0
                                 }
                             }
-                            ObjRelease(pCtrl)
+                            ctrl := 0
                             if isActive {
                                 break
                             }
                         }
                     }
-                    ObjRelease(pEnum)
+                    enum := 0
                 }
-                ObjRelease(pMgr)
+                mgr := 0
             }
-            ObjRelease(pDevice)
+            device := 0
         }
+    }
+    ; Window and process IDs accumulate during long sessions. Bound this cache.
+    if (audioCache.Count >= 128 && !audioCache.Has(cacheKey)) {
+        audioCache.Clear()
     }
     audioCache[cacheKey] := { tick: now, active: isActive }
     return isActive

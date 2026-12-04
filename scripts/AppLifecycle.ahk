@@ -95,6 +95,7 @@ CleanupOnExit(exitReason, exitCode) {
     try LongIdleWakeAll()
     DebugLogEvent("OLED Engine stopped (" exitReason ")")
     for fn in [
+        (*) => MediaSessionMonitor.Shutdown(),
         (*) => StopDesktopIconWinEventHook(),
         (*) => RestoreWindowsTaskbarAutoHideOnExit(),
         (*) => TaskbarDimming.Shutdown(),
