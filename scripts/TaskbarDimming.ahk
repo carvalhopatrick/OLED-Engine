@@ -37,6 +37,7 @@ class TaskbarDimming {
     static HOVER_RELEASE_MS := 350   ; taskbar stays fully visible this long after the mouse leaves
     static FADE_OUT_MS     := 120    ; see-through -> fully visible (mouse arrives)
     static FADE_IN_MS      := 450    ; fully visible -> see-through (mouse left)
+    static HIDE_FADE_MS    := 350    ; Darken layer fading away when an auto-hidden taskbar slides off
     static FAST_TICK_MS    := 10     ; poll rate while an auto-hidden taskbar is sliding (Darken style follows it)
     static FAST_HOLD_MS    := 500    ; stay on the fast poll this long after the taskbar last moved
 
@@ -435,6 +436,14 @@ class TaskbarDimming {
                 fl := NumGet(fgRect, 0, "Int"), ft := NumGet(fgRect, 4, "Int"), fr := NumGet(fgRect, 8, "Int"), fb := NumGet(fgRect, 12, "Int")
                 shellFocus := (fr > fl && fb > ft && fl < tr + 16 && fr > tl - 16 && ft < tb + 16 && fb > tt - 16)
             }
+            ; With Windows auto-hide on, the bar's window rectangle can stay full-size while it is slid away.
+            ; Only count it as shown while the mouse / a flyout is on it, plus a moment for the slide-out.
+            if (hovering || shellFocus) {
+                st.engagedUntil := now + this.HOVER_RELEASE_MS + 700
+            }
+            if (this.AutoHideOn && now >= st.engagedUntil) {
+                slidAway := true
+            }
             if (!this.NoHoverUndim && (hovering || shellFocus)) {    ; "Undim on hover" off: neither the mouse nor a click / flyout on the taskbar brightens it
                 st.clearUntil := now + this.HOVER_RELEASE_MS
             }
@@ -444,7 +453,7 @@ class TaskbarDimming {
             ; --- target dim amount and fade (st.cur = opacity currently taken away, 0 .. full) ---
             dt := Max(1, now - st.lastTick)
             st.lastTick := now
-            if (fullscreen || (slidAway && !this.AutoHideOn)) {
+            if (fullscreen || (slidAway && (!this.AutoHideOn || this.Style = "darken"))) {
                 st.cur := 0                        ; leave a fullscreen window or a hidden bar completely alone
             } else {
                 ; Same hover rule with Windows auto-hide on or off: fully visible while the mouse is over the taskbar (or it has
@@ -512,6 +521,7 @@ class TaskbarDimming {
         } finally {
             DetectHiddenWindows(previousHidden)
         }
+        ; drop entries whose taskbar is gone (Explorer restart, monitor unplugged, monitor switched off in the list)
         gone := []
         for hwnd, st in this.States {
             if found.Has(hwnd) {
@@ -548,8 +558,8 @@ class TaskbarDimming {
             this.States[hwnd] := {
                 mon: [l, t, r, b], monIdx: monIdx,
                 cur: 0, applied: -1,               ; applied = -1: the taskbar is untouched
-                rect: "", ov: 0, ovHwnd: 0, ovAlpha: -1, ovShown: false, ovRect: "",    ; Darken style: the black layer over this taskbar
-                clearUntil: 0, lastTick: A_TickCount
+                rect: "", ov: 0, ovHwnd: 0, ovAlpha: -1, ovShown: false, ovRect: "", ovTick: 0,    ; Darken style: the black layer over this taskbar
+                clearUntil: 0, engagedUntil: 0, lastTick: A_TickCount
             }
         }
     }
@@ -647,6 +657,9 @@ class TaskbarDimming {
     ; ==========================================================================
     ; Darken style: a black click-through layer directly above the taskbar
     ; ==========================================================================
+    ; st.cur (0..255) is the layer's opacity, so it fades in / out with exactly the same hover, fullscreen and auto-hide
+    ; rules as the Transparent style. The layer follows the visible part of the taskbar and is kept just above it in the
+    ; z-order (checked every tick, so it is put back if Windows raises the taskbar). Flyouts such as Start stay above it.
     ; Keep the overlay window in place when Start or a taskbar flyout takes
     ; focus. Fading to zero avoids hiding and reordering it as the shell animates.
     static ApplyDarken(hwnd, st, il, it, iw, ih, slidAway) {
@@ -663,14 +676,32 @@ class TaskbarDimming {
             g.BackColor := "000000"
             st.ov := g
             st.ovHwnd := g.Hwnd
+            st.ovAlpha := -1
+            st.ovShown := false
+            st.ovRect := ""
         }
-
-        alpha := slidAway ? 0 : Max(0, Min(255, st.cur))
+        ; Ease the layer's opacity toward its target so it fades in / out instead of jumping
+        ; (e.g. when an auto-hidden taskbar slides away or back).
+        target := slidAway ? 0 : Max(0, Min(255, st.cur))
+        now := A_TickCount
+        dt := st.ovTick ? Max(1, Min(100, now - st.ovTick)) : 1
+        st.ovTick := now
+        shown := Max(0, st.ovAlpha)
+        if (shown < target) {
+            alpha := Min(target, shown + Max(1, Round(255 * dt / this.FADE_IN_MS)))
+        } else if (shown > target) {
+            alpha := Max(target, shown - Max(1, Round(255 * dt / (slidAway ? this.HIDE_FADE_MS : this.FADE_OUT_MS))))
+        } else {
+            alpha := target
+        }
+        if (alpha != target) {
+            this.moveTick := now                ; keep the fast poll running so the fade stays smooth
+        }
         if !slidAway {
             rectKey := il "," it "," iw "," ih
             flags := 0x54   ; SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
             after := 0
-            if (alpha > 0 && hwnd) {
+            if (target > 0 && hwnd) {
                 ; Leave the stacking alone when the overlay already covers the taskbar.
                 ; Explorer can raise its taskbar above the overlay after a flyout closes.
                 aboveTaskbar := DllCall("GetWindow", "Ptr", hwnd, "UInt", 3, "Ptr")
@@ -683,7 +714,6 @@ class TaskbarDimming {
                     flags := 0x50   ; SWP_NOACTIVATE | SWP_SHOWWINDOW
                 }
             }
-
             if (!st.ovShown || rectKey != st.ovRect || after) {
                 ; Give a new layered window zero opacity before making it visible.
                 if (st.ovAlpha < 0 && !this.SetOverlayOpacity(st, 0)) {
