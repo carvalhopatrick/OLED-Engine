@@ -45,36 +45,83 @@ BrowserChromeClass(hwnd) {
     return StrGet(buf, "UTF-16")
 }
 
-; True only for real browser windows (menus, tooltips, suggestion lists and picture-in-picture are skipped)
+; [yandex-class] Chrome, Edge, Brave, Opera and Vivaldi register their frame as "Chrome_WidgetWin_1", but Yandex Browser
+; uses "Chrome_Yandex_WidgetWin_1". Matching the "Chrome_" prefix covers all of them; the .exe check in
+; BrowserChromeIsMainWindow still keeps Electron / CEF apps that use the same class out.
+BrowserChromeIsChromiumClass(cls) {
+    return (SubStr(cls, 1, 7) = "Chrome_" || InStr(cls, "WidgetWin"))
+}
+; True for the frame class of a browser window: the Chromium family above, or Firefox / Waterfox / Pale Moon / SeaMonkey
+BrowserChromeIsBrowserFrame(cls) {
+    return (cls = "MozillaWindowClass" || BrowserChromeIsChromiumClass(cls))
+}
+
+; True only for real browser windows (menus, tooltips, suggestion lists and picture-in-picture are skipped).
+; [browser-detect] The window class is no longer required for a known browser .exe (Yandex / Opera variants use other class names),
+; and every skipped window of a known browser is written to the log once, with the reason.
 BrowserChromeIsMainWindow(hwnd) {
-    if (!DllCall("IsWindowVisible", "Ptr", hwnd, "Int") || DllCall("IsIconic", "Ptr", hwnd, "Int")) {
-        return false
+    reason := BrowserChromeRejectReason(hwnd)
+    if (reason != "") {
+        BrowserChromeLogReject(hwnd, reason)
     }
-    if DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr") {                 ; owned window = popup / dialog
-        return false
+    return (reason = "")
+}
+
+BrowserChromeRejectReason(hwnd) {
+    if (!DllCall("IsWindowVisible", "Ptr", hwnd, "Int") || DllCall("IsIconic", "Ptr", hwnd, "Int")) {
+        return "hidden"
     }
     style := DllCall("GetWindowLongPtr", "Ptr", hwnd, "Int", -16, "Ptr")
     exStyle := DllCall("GetWindowLongPtr", "Ptr", hwnd, "Int", -20, "Ptr")
-    if (!(style & 0x20000) || (exStyle & 0x080000A0)) {                      ; needs a minimize box; no tool / no-activate / click-through
-        return false
+    if (!(style & 0x20000) || (exStyle & 0x080000A0)) {
+        return "style (no minimize box, or tool / no-activate / click-through window)"
     }
-    cls := BrowserChromeClass(hwnd)
-    if (InStr(cls, "Chrome_WidgetWin") != 1 && cls != "MozillaWindowClass") {
-        return false
+    if (DllCall("GetWindowTextLengthW", "Ptr", hwnd, "Int") = 0) {
+        return "empty title"
     }
     cloaked := 0
     DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
-    if (cloaked || DllCall("GetWindowTextLengthW", "Ptr", hwnd, "Int") = 0 || !BrowserChromeIsBrowserExe(WinGetProcessName(hwnd))) {
-        return false
+    if cloaked {
+        return "cloaked"
     }
     WinGetPos(, , &w, &h, hwnd)
-    return (w >= 400 && h >= 250)
+    if (w < 400 || h < 250) {
+        return "too small"
+    }
+    if !BrowserChromeIsBrowserExe(WinGetProcessName(hwnd)) {
+        return "not a browser"
+    }
+    if DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr") {
+        return "owned window (popup / dialog)"
+    }
+    return ""
+}
+
+BrowserChromeLogReject(hwnd, reason) {
+    static logged := Map()
+    if (reason = "hidden" || reason = "not a browser" || reason = "cloaked") {
+        return
+    }
+    key := hwnd "|" reason
+    if logged.Has(key) {
+        return
+    }
+    if (logged.Count > 3000) {
+        logged.Clear()
+    }
+    logged[key] := true
+    try {
+        exe := WinGetProcessName(hwnd)
+        if BrowserChromeIsBrowserExe(exe) {
+            DebugLogEvent("Browser dimmer: skipped a " exe " window - " reason " (class " BrowserChromeClass(hwnd) ")", "WARN")
+        }
+    }
 }
 
 ; True when dimming is turned on for this monitor (0 = unknown monitor, treated as on)
 BrowserMonitorDimEnabled(monIdx) {
     global Primary_Auto_Enabled
-    if !ZoneDimming.MonitorAwareEnabled {
+    if !ZoneDimming._EffMonitorAware() {
         return true
     }
     if (monIdx <= 0) {
@@ -88,32 +135,11 @@ BrowserMonitorDimEnabled(monIdx) {
 ; Adds overlays for new browser windows and removes those of closed / minimized ones.
 ; Browsers on a monitor with dimming turned off, or outside the monitors chosen on the Browser tab, get no overlay.
 
-BrowserChromeDebugYandex(hwnd) {
-    static seen := Map()
-    if (WinGetProcessName(hwnd) != "browser.exe" || !DllCall("IsWindowVisible", "Ptr", hwnd, "Int")
-        || DllCall("GetWindowTextLengthW", "Ptr", hwnd, "Int") = 0) {
-        return
-    }
-    style := DllCall("GetWindowLongPtr", "Ptr", hwnd, "Int", -16, "Ptr") & 0xFFFFFFFF
-    exStyle := DllCall("GetWindowLongPtr", "Ptr", hwnd, "Int", -20, "Ptr") & 0xFFFFFFFF
-    owner := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")
-    WinGetPos(, , &w, &h, hwnd)
-    msg := "cls=" BrowserChromeClass(hwnd) " style=0x" Format("{:X}", style) " ex=0x" Format("{:X}", exStyle)
-        . " owner=" owner " size=" w "x" h " isMain=" (BrowserChromeIsMainWindow(hwnd) ? 1 : 0)
-        . " monAllowed=" (ZoneDimming.BrowserMonitorAllowed(GetWindowMonitorIndex(hwnd)) ? 1 : 0)
-    if seen.Has(hwnd "|" msg) {
-        return
-    }
-    seen[hwnd "|" msg] := 1
-    DebugLogEvent("Yandex window: " msg, "WARN")
-}
-
 BrowserChromeScan() {
     global BrowserOverlays, BrowserPreviewUntil
     found := Map()
     preview := (A_TickCount < BrowserPreviewUntil)     ; the Browser tab preview ignores the per-monitor Auto dim switch, but not the chosen monitors
     for hwnd in WinGetList() {
-        try BrowserChromeDebugYandex(hwnd)
         try {
             if BrowserChromeIsMainWindow(hwnd) {
                 winMon := GetWindowMonitorIndex(hwnd)
@@ -132,6 +158,7 @@ BrowserChromeScan() {
     }
     for hwnd in gone {
         try BrowserChromeFreeMask(BrowserOverlays[hwnd])
+        try BrowserChromeFreeSides(BrowserOverlays[hwnd])
         try BrowserOverlays[hwnd].ov.Destroy()
         BrowserOverlays.Delete(hwnd)
     }
@@ -173,6 +200,8 @@ BrowserChromeCreate(hwnd) {
     return { hwnd: hwnd, ov: ov, alpha: 0, shownAlpha: -1, shown: false, typing: false, mon: 0, off: -1
         , x: 0, y: 0, w: 0, h: 0, bh: 0, gx: 0, gy: 0, gw: 0, gh: 0, last: A_TickCount
         , sizeKey: "", measTick: 0, popTick: 0, pop: false
+        , sml: 0, smr: 0, slx: 0, sly: 0, slw: 0, slh: 0, srx: 0, sry: 0, srw: 0, srh: 0
+        , sov: [0, 0], sshown: [false, false], sa: [-1, -1], sg: ["", ""]
         , proc: proc, fe: 0, per: false, hbm: 0, mdc: 0, obm: 0, mkey: "", built: false }
 }
 
@@ -209,6 +238,85 @@ BrowserChromeFreeMask(e) {
     e.obm := 0
     e.built := false
     e.mkey := ""
+}
+
+; [side-dim] Destroys the vertical tab strip / sidebar overlay windows of one browser entry
+BrowserChromeFreeSides(e) {
+    if !e.HasProp("sov") {
+        return
+    }
+    for i, ov in e.sov {
+        if ov {
+            try ov.Destroy()
+            e.sov[i] := 0
+        }
+    }
+    e.sshown := [false, false]
+    e.sa := [-1, -1]
+    e.sg := ["", ""]
+}
+
+; [side-dim] True when the point is over the left or right sidebar rectangle of this browser window
+BrowserChromeInSide(e, cx, cy) {
+    if (e.slw > 0 && cx >= e.slx && cx < e.slx + e.slw && cy >= e.sly && cy < e.sly + e.slh) {
+        return true
+    }
+    return (e.srw > 0 && cx >= e.srx && cx < e.srx + e.srw && cy >= e.sry && cy < e.sry + e.srh)
+}
+
+; [side-dim] Shows / hides / moves the left and right sidebar overlays. They are plain click-through rectangles that use the
+; same opacity as the toolbar overlay (so they fade, wake and hide together with it) and are owned by the browser window.
+BrowserChromePlaceSides(e) {
+    Loop 2 {
+        i := A_Index
+        x := (i = 1) ? e.slx : e.srx
+        y := (i = 1) ? e.sly : e.sry
+        w := (i = 1) ? e.slw : e.srw
+        h := (i = 1) ? e.slh : e.srh
+        if (e.alpha <= 0 || w < 4 || h < 20) {
+            if (e.sov[i] && e.sshown[i]) {
+                DllCall("ShowWindow", "Ptr", e.sov[i].Hwnd, "Int", 0)
+                e.sshown[i] := false
+            }
+            continue
+        }
+        if !e.sov[i] {
+            e.sov[i] := BrowserChromeNewOv(false)
+            e.sshown[i] := false
+            e.sa[i] := -1
+            e.sg[i] := ""
+        }
+        ovHwnd := e.sov[i].Hwnd
+        if (DllCall("GetWindowLongPtr", "Ptr", ovHwnd, "Int", -8, "Ptr") != e.hwnd) {
+            DllCall("SetWindowLongPtr", "Ptr", ovHwnd, "Int", -8, "Ptr", e.hwnd, "Ptr")
+            e.sshown[i] := false
+        }
+        if (e.alpha != e.sa[i]) {
+            DllCall("SetLayeredWindowAttributes", "Ptr", ovHwnd, "UInt", 0, "UChar", e.alpha, "UInt", 2)
+            e.sa[i] := e.alpha
+        }
+        geo := x "," y "," w "," h
+        if (e.sshown[i] && e.sg[i] = geo) {
+            continue
+        }
+        flags := 0x0050        ; SWP_NOACTIVATE | SWP_SHOWWINDOW
+        after := 0
+        if e.sshown[i] {
+            flags |= 0x0004    ; already visible: only move / resize, the owner relation keeps it above the browser
+        } else {
+            prev := DllCall("GetWindow", "Ptr", e.hwnd, "UInt", 3, "Ptr")    ; the window right above the browser
+            if (prev = ovHwnd) {
+                flags |= 0x0004
+            } else if prev {
+                after := prev
+            } else if (DllCall("GetWindowLongPtr", "Ptr", e.hwnd, "Int", -20, "Ptr") & 0x8) {
+                after := -1    ; browser itself is AlwaysOnTop
+            }
+        }
+        DllCall("SetWindowPos", "Ptr", ovHwnd, "Ptr", after, "Int", x, "Int", y, "Int", w, "Int", h, "UInt", flags)
+        e.sshown[i] := true
+        e.sg[i] := geo
+    }
 }
 
 ; smoothstep ramp, index 1 = fully clear ... n = nearly solid
@@ -308,6 +416,7 @@ BrowserChromeClear() {
     global BrowserOverlays
     for hwnd, e in BrowserOverlays {
         try BrowserChromeFreeMask(e)
+        try BrowserChromeFreeSides(e)
         try e.ov.Destroy()
     }
     BrowserOverlays := Map()
@@ -315,7 +424,7 @@ BrowserChromeClear() {
 
 ; Works out the strip above the web page (physical pixels). False = nothing to cover (minimized, fullscreen...).
 BrowserChromeRect(e) {
-    global Browser_Dim_FallbackH, BrowserPreviewUntil, BrowserPreviewH
+    global BrowserPreviewUntil
     hwnd := e.hwnd
     if (!DllCall("IsWindowVisible", "Ptr", hwnd, "Int") || DllCall("IsIconic", "Ptr", hwnd, "Int")) {
         return false
@@ -364,7 +473,7 @@ BrowserChromeRect(e) {
     scale := (dpi ? dpi : 96) / 96
 
     off := -1
-    if ZoneDimming.PerBrowserHeightEnabled {
+    if ZoneDimming._EffPerBrowser() {
         procName := ""
         try procName := WinGetProcessName(hwnd)
         customH := ZoneDimming.ResolveToolbarHeight(procName, -1)
@@ -373,17 +482,33 @@ BrowserChromeRect(e) {
         }
     }
 
+    ; "Always use fallback height": skip the auto-measure and use the fallback height for every browser without a table row
+    if (off < 0 && ZoneDimming._EffForceFallback()) {
+        off := Round(ZoneDimming._EffFallbackPx() * scale)
+    }
+
     ; Chromium browsers: measure where the web page starts (unless overridden per-browser above)
+    ; [side-dim] sidebar widths: -1 = measure it, 0 = none, > 0 = fixed px at 100% scaling (0 while sidebar dimming is off)
+       sideOn := ZoneDimming._EffSideDim()
+    adjL := sideOn ? ZoneDimming.ResolveSideAdjust(e.proc, "L") : 0
+    adjR := sideOn ? ZoneDimming.ResolveSideAdjust(e.proc, "R") : 0
+    wantAuto := sideOn
     sizeKey := (R - L) "x" (B - T)
-    if (off >= 0) {
-        ; resolved by per-browser height override
+    heightFixed := (off >= 0)
+    if (heightFixed && !wantAuto) {
+        ; resolved by per-browser height override, nothing to measure
     } else if (e.off >= 0 && e.sizeKey = sizeKey && (A_TickCount - e.measTick) < 750) {
-        off := e.off        ; measured a moment ago and the window size is the same - skip the child-window scan
-    } else if (InStr(BrowserChromeClass(hwnd), "Chrome_WidgetWin") = 1) {
+        if !heightFixed {
+            off := e.off        ; measured a moment ago and the window size is the same - skip the child-window scan
+        }
+    } else if BrowserChromeIsChromiumClass(BrowserChromeClass(hwnd)) {
         e.sizeKey := sizeKey
         e.measTick := A_TickCount
         maxOff := Min(Round(260 * scale), (B - T) // 2)
         bestArea := 0
+        mOff := -1
+        mL := 0
+        mR := 0
         rcChild := Buffer(16, 0)
         try {
             for child in WinGetControlsHwnd(hwnd) {
@@ -397,28 +522,27 @@ BrowserChromeRect(e) {
                 area := (NumGet(rcChild, 8, "Int") - NumGet(rcChild, 0, "Int")) * (NumGet(rcChild, 12, "Int") - top)
                 if (area > bestArea && top - T >= 0 && top - T <= maxOff) {
                     bestArea := area
-                    off := top - T
+                    mOff := top - T
+                    mL := NumGet(rcChild, 0, "Int") - L        ; how far the web page starts from the left / right edge = sidebar width
+                    mR := R - NumGet(rcChild, 8, "Int")
                 }
             }
         }
-        if (off >= 0) {
-            e.off := off
-        } else {
+        if (mOff >= 0) {
+            e.off := mOff
+            e.sml := mL
+            e.smr := mR
+        }
+        if !heightFixed {
             off := e.off        ; last good measurement
         }
     }
     ; Firefox family, or nothing measurable yet: use the fallback height
     if (off < 0) {
-        fallback := (A_TickCount < BrowserPreviewUntil) ? BrowserPreviewH : Browser_Dim_FallbackH
-        off := Round(fallback * scale)
+        off := Round(ZoneDimming._EffFallbackPx() * scale)
     }
     if (e.proc = "") {
         try e.proc := WinGetProcessName(hwnd)
-    }
-
-    if (e.proc = "browser.exe" && (!e.HasOwnProp("dbgKey") || e.dbgKey != sizeKey "|" off)) {
-        e.dbgKey := sizeKey "|" off
-        DebugLogEvent("Yandex toolbar: off=" off " measured=" e.off " class=" BrowserChromeClass(hwnd) " perBrowserH=" (ZoneDimming.PerBrowserHeightEnabled ? "on" : "off"), "WARN")
     }
 
     feather := 0
@@ -431,6 +555,27 @@ BrowserChromeRect(e) {
     if (e.h < 6 || e.w < 100) {
         return false
     }
+    ; [side-dim] vertical tab strip / sidebars: from the bottom of the toolbar strip down to the bottom of the window.
+    ; Auto-measured insets below 12 px are just the window frame, not a sidebar.
+    minSide := Round(12 * scale)
+    sideL := 0
+    sideR := 0
+    if sideOn {
+        sideL := Max(0, ((e.sml >= minSide) ? e.sml : 0) + Round(adjL * scale))
+        sideR := Max(0, ((e.smr >= minSide) ? e.smr : 0) + Round(adjR * scale))
+    }
+    sideL := Min(sideL, (R - L) // 2)
+    sideR := Min(sideR, (R - L) // 2)
+    sideTop := T + e.bh
+    sideH := B - sideTop
+    e.slx := L
+    e.sly := sideTop
+    e.slw := (sideH >= 20 && sideL >= 4) ? sideL : 0
+    e.slh := sideH
+    e.srx := R - sideR
+    e.sry := sideTop
+    e.srw := (sideH >= 20 && sideR >= 4) ? sideR : 0
+    e.srh := sideH
     ; feather of the bottom edge: positive = the dim fades out BELOW the strip, negative = the strip itself fades out upwards
     if (feather > 0) {
         feather := Min(feather, Max(0, (B - T) - e.h))
@@ -444,6 +589,11 @@ BrowserChromeRect(e) {
 
 ; Shows / hides / moves one overlay and keeps it owned directly above its browser window
 BrowserChromePlace(e) {
+    BrowserChromePlaceMain(e)
+    BrowserChromePlaceSides(e)
+}
+
+BrowserChromePlaceMain(e) {
     ovHwnd := e.ov.Hwnd
     if (e.alpha <= 0) {
         if e.shown {
@@ -510,7 +660,7 @@ BrowserHasToolbarPopup(hwnd, e) {
         ; Skip our own dim overlays (BrowserOverlays is keyed by browser hwnd, not overlay hwnd)
         isOwnOverlay := false
         for _, entry in BrowserOverlays {
-            if (entry.ov.Hwnd = pop) {
+            if (entry.ov.Hwnd = pop || (entry.sov[1] && entry.sov[1].Hwnd = pop) || (entry.sov[2] && entry.sov[2].Hwnd = pop)) {
                 isOwnOverlay := true
                 break
             }
@@ -731,6 +881,7 @@ BrowserChromeTick() {
                 isFg := (fgOwner = hwnd)
                 inStrip := (cx >= e.x && cx < e.x + e.w && cy >= e.y && cy < e.y + e.bh)
                 hoverStrip := (inStrip && (underOwner = hwnd || underRoot = hwnd))
+                hoverSide := (BrowserChromeInSide(e, cx, cy) && (underOwner = hwnd || underRoot = hwnd))    ; [side-dim]
                 hasPopup := false
                 if isFg {
                     if (now - e.popTick >= 150) {        ; the popup scan walks every window: ~7x per second is plenty
@@ -762,7 +913,7 @@ BrowserChromeTick() {
                 }
 
                 ; Awake while hovering strip, a toolbar menu/dropdown is open, a shortcut is pressed, or address bar is selected
-                awake := hoverStrip || hasPopup || (isFg && keyUsed) || addrFocused
+                awake := hoverStrip || hoverSide || hasPopup || (isFg && keyUsed) || addrFocused
                 if awake {
                     e.last := now
                 }

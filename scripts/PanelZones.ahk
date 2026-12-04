@@ -70,6 +70,11 @@ class PanelZones {
     static _PathMiss     := PanelZones._NewMap()
     static _IconShown    := "?"
     static _LogTick      := Map()
+    static _FgHook       := 0      ; WinEvent hook handle (foreground changes) and its callback
+    static _FgCb         := 0
+    static _SDlg         := ""     ; window states picker (dialog, its draft and its controls)
+    static _SUi          := 0
+    static _SDraft       := ""
 
     ; =========================================================================
     ; 1. Init, load / save
@@ -81,7 +86,7 @@ class PanelZones {
     }
 
     static _NewApp(exe) {
-        return { exe: exe, on: true, dim: PanelZones.DimPct, fade: PanelZones.FadeMs, mon: 0 }
+        return { exe: exe, on: true, dim: PanelZones.DimPct, fade: PanelZones.FadeMs, mon: 0, st: 7 }
     }
 
     static Init(onDirty := "") {
@@ -134,6 +139,7 @@ class PanelZones {
                 , delay: PanelZones._Int(IniRead(ini, sec, "Delay", legacyDelay), 2, 0, 600)
                 , inv: PanelZones._Int(IniRead(ini, sec, "Invert", 0), 0, 0, 1) != 0
                 , pin: PanelZones._Int(IniRead(ini, sec, "Pin", 0), 0, 0, 1) != 0
+                , prop: PanelZones._Int(IniRead(ini, sec, "Scale", 0), 0, 0, 1) != 0
                 , cb: PanelZones._Int(IniRead(ini, sec, "Client", 0), 0, 0, 1) != 0
                 , rw: PanelZones._Int(IniRead(ini, sec, "RefW", 0), 0, 0, 20000)
                 , rh: PanelZones._Int(IniRead(ini, sec, "RefH", 0), 0, 0, 20000)
@@ -159,7 +165,8 @@ class PanelZones {
                 , on: PanelZones._Int(IniRead(ini, sec, "On", 1), 1, 0, 1) != 0
                 , dim: PanelZones._Int(IniRead(ini, sec, "Dim", PanelZones.DimPct), PanelZones.DimPct, 0, 100)
                 , fade: PanelZones._Int(IniRead(ini, sec, "Fade", PanelZones.FadeMs), PanelZones.FadeMs, 0, 2000)
-                , mon: PanelZones._Int(IniRead(ini, sec, "Mon", 0), 0, 0, 32) }
+                , mon: PanelZones._Int(IniRead(ini, sec, "Mon", 0), 0, 0, 32)
+                , st: PanelZones._Int(IniRead(ini, sec, "States", 7), 7, 0, 7) }
         }
         ; older config files (and safety): every zone's app must exist, starting from the old global dim / fade
                 for z in zones {
@@ -200,6 +207,7 @@ class PanelZones {
             IniWrite(a.dim, ini, sec, "Dim")
             IniWrite(a.fade, ini, sec, "Fade")
             IniWrite(a.mon, ini, sec, "Mon")
+            IniWrite(a.st, ini, sec, "States")
         }
         for i, z in PanelZones.Zones {
             sec := "Zone" i
@@ -217,6 +225,7 @@ class PanelZones {
             IniWrite(z.delay, ini, sec, "Delay")
             IniWrite(z.inv ? 1 : 0, ini, sec, "Invert")
             IniWrite(z.pin ? 1 : 0, ini, sec, "Pin")
+            IniWrite(z.prop ? 1 : 0, ini, sec, "Scale")
             IniWrite(z.cb ? 1 : 0, ini, sec, "Client")
             IniWrite(z.rw, ini, sec, "RefW")
             IniWrite(z.rh, ini, sec, "RefH")
@@ -261,7 +270,7 @@ class PanelZones {
             }
             out.Push({ name: z.name, exe: z.exe, title: z.title, shape: z.shape, on: z.on, pts: pts
                 , gl: z.gl, gt: z.gt, gr: z.gr, gb: z.gb, hover: z.hover, delay: z.delay, dim: z.dim
-                , inv: z.inv, pin: z.pin, cb: z.cb, rw: z.rw, rh: z.rh, rdpi: z.rdpi, offL: z.offL, offT: z.offT, offR: z.offR, offB: z.offB
+                , inv: z.inv, pin: z.pin, prop: z.prop, cb: z.cb, rw: z.rw, rh: z.rh, rdpi: z.rdpi, offL: z.offL, offT: z.offT, offR: z.offR, offB: z.offB
                 , feL: z.feL, feT: z.feT, feR: z.feR, feB: z.feB })
         }
         return out
@@ -270,7 +279,7 @@ class PanelZones {
     static _CloneApps(src) {
         out := PanelZones._NewMap()
         for exe, a in src {
-            out[exe] := { exe: a.exe, on: a.on, dim: a.dim, fade: a.fade, mon: a.mon }
+            out[exe] := { exe: a.exe, on: a.on, dim: a.dim, fade: a.fade, mon: a.mon, st: a.st }
         }
         return out
     }
@@ -364,9 +373,272 @@ class PanelZones {
         if (IsObject(run) && (run.on || PanelZones._PreviewUntil)) {
             PanelZones._Period := 16
             SetTimer(PanelZones._TickFn, PanelZones._Period)
+            PanelZones._EnsureHook()
         } else {
             SetTimer(PanelZones._TickFn, 0)
             PanelZones._ClearOverlays()
+            PanelZones._DropHook()
+        }
+    }
+
+    ; [zone-flash] Activating a zoned app (clicking it, touching its title bar) makes Windows raise it above its overlay; this hook
+    ; fires the moment the foreground window changes and puts every overlay straight back above its app, without waiting for the timer.
+    static _EnsureHook() {
+        if PanelZones._FgHook {
+            return
+        }
+        try {
+            cb := CallbackCreate(ObjBindMethod(PanelZones, "_OnForeground"), "F", 7)
+            hook := DllCall("SetWinEventHook", "UInt", 0x3, "UInt", 0x3, "Ptr", 0, "Ptr", cb, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr")    ; EVENT_SYSTEM_FOREGROUND, out of context
+            if hook {
+                PanelZones._FgCb := cb
+                PanelZones._FgHook := hook
+            } else {
+                CallbackFree(cb)
+            }
+        }
+    }
+
+    static _DropHook() {
+        if PanelZones._FgHook {
+            DllCall("UnhookWinEvent", "Ptr", PanelZones._FgHook)
+            PanelZones._FgHook := 0
+        }
+        if PanelZones._FgCb {
+            CallbackFree(PanelZones._FgCb)
+            PanelZones._FgCb := 0
+        }
+    }
+
+    static _OnForeground(*) {
+        try {
+            for key, e in PanelZones._Ov {
+                if (e.shown && e.alpha > 0) {
+                    PanelZones._KeepAbove(e)
+                }
+            }
+        }
+    }
+
+    ; Window state as the Never Dim list judges it: 1 fullscreen (covers its whole monitor), 2 maximized, 4 windowed.
+    ; Only asked for apps with a limited state list, and cached for 100 ms per overlay.
+    static _WinState(e) {
+        now := A_TickCount
+        if (e.stT && now - e.stT < 100) {
+            return e.stV
+        }
+        hwnd := e.hwnd
+        st := 4
+        rc := Buffer(16, 0)
+        mi := Buffer(40, 0)
+        if DllCall("GetWindowRect", "Ptr", hwnd, "Ptr", rc.Ptr, "Int") {
+            hMon := DllCall("MonitorFromWindow", "Ptr", hwnd, "UInt", 2, "Ptr")
+            NumPut("UInt", 40, mi, 0)
+            if DllCall("GetMonitorInfoW", "Ptr", hMon, "Ptr", mi.Ptr, "Int") {
+                wl := NumGet(rc, 0, "Int"), wt := NumGet(rc, 4, "Int"), wr := NumGet(rc, 8, "Int"), wb := NumGet(rc, 12, "Int")
+                ml := NumGet(mi, 4, "Int"), mt := NumGet(mi, 8, "Int"), mr := NumGet(mi, 12, "Int"), mb := NumGet(mi, 16, "Int")
+                spans := (wl <= ml + 1 && wt <= mt + 1 && wr >= mr - 1 && wb >= mb - 1)
+                zoomed := DllCall("IsZoomed", "Ptr", hwnd, "Int")
+                caption := ((DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt") & 0xC00000) = 0xC00000)
+                workFull := (NumGet(mi, 20, "Int") <= ml + 1 && NumGet(mi, 24, "Int") <= mt + 1 && NumGet(mi, 28, "Int") >= mr - 1 && NumGet(mi, 32, "Int") >= mb - 1)
+                if (zoomed && (caption || workFull)) {
+                    st := 2
+                } else if spans {
+                    st := 1
+                } else if zoomed {
+                    st := 2
+                }
+            }
+        }
+        e.stT := now
+        e.stV := st
+        return st
+    }
+
+    ; =========================================================================
+    ; Window states picker ("Window states..." button on top of the tab)
+    ; =========================================================================
+    static OpenStates() {
+        global UI_Dark_Mode, SettingsGui
+        if IsObject(PanelZones._SDlg) {
+            try {
+                PanelZones._SDlg.Show()
+                return
+            }
+        }
+        if !PanelZones._DEnabled {
+            MsgBox("Turn on 'Dim custom zones on chosen app windows' first.", "Panel Zones", 0x40)
+            return
+        }
+        if (PanelZones._DApps.Count = 0) {
+            MsgBox("Add zones to an app first (Add Zones...).", "Panel Zones", 0x40)
+            return
+        }
+        dark := UI_Dark_Mode
+        owner := IsObject(SettingsGui) ? (" +Owner" SettingsGui.Hwnd) : ""
+        g := Gui("+DPIScale -MaximizeBox -MinimizeBox" owner, "Zones - show by window state")
+        ApplyGuiTheme(g, dark)
+        g.MarginX := 16
+        g.MarginY := 14
+        ui := {}
+        t0 := g.AddText("x16 y14 w468 h34 +0x100", "Pick an app, then choose in which window states its zones are shown. Untick a state to hide the zones while the app is in it.")
+        StyleControlTheme(t0, dark, true)
+        ui.lv := g.AddListView("x16 y54 w468 h150 -Multi NoSortHdr Grid", ["App", "Zones show while it is..."])
+        PanelZones._StyleLv(ui.lv, dark)
+        AddSectionBox(g, 16, 214, 468, 150, "Show the zones while the selected app is...", dark)
+        rows := [["Fullscreen", "Covers its whole monitor (games, borderless games, fullscreen video)."]
+            , ["Maximized", "Fills the screen apart from the taskbar."]
+            , ["Windowed", "Open at a normal size."]]
+        ui.chks := []
+        ui.descs := []
+        y := 240
+        for r in rows {
+            c := g.AddCheckbox("x32 y" y " w130", r[1])
+            d := g.AddText("x166 y" (y + 2) " w306 h34 +0x100", r[2])
+            StyleControlTheme(c, dark)
+            StyleControlTheme(d, dark, true)
+            c.OnEvent("Click", (*) => PanelZones._SToggle())
+            ui.chks.Push(c)
+            ui.descs.Push(d)
+            y += 40
+        }
+        ui.btnAll := g.AddButton("x16 y378 w100 h30", "Select all")
+        ui.btnNone := g.AddButton("x122 y378 w100 h30", "Clear")
+        ui.btnOk := g.AddButton("x284 y378 w96 h30 Default", "OK")
+        ui.btnCancel := g.AddButton("x388 y378 w96 h30", "Cancel")
+        for c in [ui.btnAll, ui.btnNone, ui.btnOk, ui.btnCancel] {
+            StyleControlTheme(c, dark)
+        }
+        ui.btnAll.OnEvent("Click", (*) => PanelZones._SAll(7))
+        ui.btnNone.OnEvent("Click", (*) => PanelZones._SAll(0))
+        ui.btnOk.OnEvent("Click", (*) => PanelZones._SAccept())
+        ui.btnCancel.OnEvent("Click", (*) => PanelZones._SClose())
+        ui.lv.OnEvent("ItemSelect", (*) => PanelZones._SOnSelect())
+        g.OnEvent("Close", (*) => PanelZones._SClose())
+        g.OnEvent("Escape", (*) => PanelZones._SClose())
+        draft := PanelZones._NewMap()
+        for exe, a in PanelZones._DApps {
+            draft[exe] := a.st
+        }
+        PanelZones._SDraft := draft
+        PanelZones._SDlg := g
+        PanelZones._SUi := ui
+        PanelZones._SFill(PanelZones._SelExe)
+        if IsObject(SettingsGui) {
+            try SettingsGui.Opt("+Disabled")          ; behaves like a modal dialog; re-enabled in _SClose
+        }
+        g.Show("w500 h424 Center")
+    }
+
+    static _SSummary(m) {
+        if (m = 7) {
+            return "Always (any state)"
+        }
+        if (m = 0) {
+            return "Never (zones hidden)"
+        }
+        out := ""
+        for i, nm in ["Fullscreen", "Maximized", "Windowed"] {
+            if ((m >> (i - 1)) & 1) {
+                out .= (out = "" ? "" : ", ") nm
+            }
+        }
+        return out
+    }
+
+    static _SFill(selExe := "") {
+        ui := PanelZones._SUi
+        ui.lv.Delete()
+        pick := 1
+        for exe, m in PanelZones._SDraft {
+            ui.lv.Add("", exe, PanelZones._SSummary(m))
+            if (exe = selExe) {
+                pick := ui.lv.GetCount()
+            }
+        }
+        ui.lv.ModifyCol(1, 190)
+        ui.lv.ModifyCol(2, 260)
+        ui.lv.Modify(pick, "Select Focus")
+        PanelZones._SOnSelect()
+    }
+
+    static _SExe() {
+        row := PanelZones._SUi.lv.GetNext(0)
+        return (row >= 1) ? PanelZones._SUi.lv.GetText(row, 1) : ""
+    }
+
+    static _SOnSelect() {
+        ui := PanelZones._SUi
+        if !IsObject(ui) {
+            return
+        }
+        exe := PanelZones._SExe()
+        has := (exe != "" && PanelZones._SDraft.Has(exe))
+        m := has ? PanelZones._SDraft[exe] : 0
+        Loop 3 {
+            ui.chks[A_Index].Value := (m >> (A_Index - 1)) & 1
+        }
+        SetControlsEnabled(ui.chks, has)
+        SetControlsEnabled(ui.descs, has)
+        for c in ui.chks {
+            c.Redraw()
+        }
+    }
+
+    static _SToggle() {
+        ui := PanelZones._SUi
+        exe := PanelZones._SExe()
+        if (!IsObject(ui) || exe = "") {
+            return
+        }
+        m := 0
+        Loop 3 {
+            if ui.chks[A_Index].Value {
+                m |= (1 << (A_Index - 1))
+            }
+        }
+        PanelZones._SDraft[exe] := m
+        ui.lv.Modify(ui.lv.GetNext(0), "Col2", PanelZones._SSummary(m))
+    }
+
+    static _SAll(m) {
+        exe := PanelZones._SExe()
+        if (exe = "") {
+            return
+        }
+        PanelZones._SDraft[exe] := m
+        PanelZones._SUi.lv.Modify(PanelZones._SUi.lv.GetNext(0), "Col2", PanelZones._SSummary(m))
+        PanelZones._SOnSelect()
+    }
+
+    static _SAccept() {
+        changed := false
+        for exe, m in PanelZones._SDraft {
+            if (PanelZones._DApps.Has(exe) && PanelZones._DApps[exe].st != m) {
+                PanelZones._DApps[exe].st := m
+                changed := true
+            }
+        }
+        PanelZones._SClose()
+        if changed {
+            PanelZones._Dirty()
+            PanelZones._LiveRefresh()
+        }
+    }
+
+    static _SClose() {
+        global SettingsGui
+        if IsObject(SettingsGui) {
+            try SettingsGui.Opt("-Disabled")
+        }
+        dlg := PanelZones._SDlg
+        PanelZones._SDlg := ""
+        PanelZones._SUi := 0
+        if IsObject(dlg) {
+            try dlg.Destroy()
+        }
+        if IsObject(SettingsGui) {
+            try WinActivate("ahk_id " SettingsGui.Hwnd)
         }
     }
 
@@ -399,6 +671,7 @@ class PanelZones {
 
     static _Tick() {
         global isSessionLocked, isAutomationPaused
+        static lastFg := 0, boostUntil := 0
         run := PanelZones._Run
         if !IsObject(run) {
             SetTimer(PanelZones._TickFn, 0)
@@ -422,6 +695,15 @@ class PanelZones {
             return
         }
         dragging := GetKeyState("LButton") || GetKeyState("RButton")
+        ; [zone-stable] Activating an app raises it above its (separate) overlay; stay on the fast 16 ms poll for a moment so the
+        ; overlay is put back on top within a frame or two instead of up to 33 ms later.
+        fg := DllCall("GetForegroundWindow", "Ptr")
+        fgRoot := fg
+        if (fg != lastFg) {
+            lastFg := fg
+            boostUntil := now + 400
+        }
+        winDrag := IsWindowDragActive()    ; a window is being moved / resized by its title bar or edge
         dt := PanelZones._LastTick ? Max(1, Min(250, now - PanelZones._LastTick)) : 16
         PanelZones._LastTick := now
         busy := false
@@ -429,7 +711,7 @@ class PanelZones {
         oldCtx := DllCall("SetThreadDpiAwarenessContext", "Ptr", -4, "Ptr")
         try {
             ; the expensive checks (window list, monitor layout, "is an excluded process running") run twice a second, not 60 times
-            if (now - PanelZones._ScanTick >= 600 && !IsWindowDragActive()) {    ; [drag-lag] no window-list scan in the middle of a drag
+            if (now - PanelZones._ScanTick >= 600 && !winDrag) {    ; [drag-lag] no window-list scan in the middle of a drag
                 PanelZones._ScanTick := now
                 PanelZones._Scan(run)
                 blk := false
@@ -467,15 +749,43 @@ class PanelZones {
                     full := Round(Max(0, Min(100, z.dim)) * 2.55)
                     stepF := (app.fade <= 0) ? 255 : (255 * dt / app.fade)
                     target := 0
-                    rc := blocked ? 0 : PanelZones._WinRect(e.hwnd)
+                    ; app switched off, zone switched off, or window gone from the scan: the overlay fades out (and is removed once clear)
+                    zi := Integer(StrSplit(key, "|")[1])
+                    off := !app.on || e.gone || !run.zones.Has(zi) || !run.zones[zi].on
+                    ; [zone-drag] while the zoned window is being dragged or resized its zone fades out and returns ~100 ms after the drop
+                    if (winDrag && fgRoot = e.hwnd) {
+                        e.mv := now
+                    }
+                    moving := e.mv && (winDrag && fgRoot = e.hwnd || now - e.mv < 100)
+                    if moving {
+                        stepF := 255 * dt / 140    ; fixed fade-out (140 ms), whatever the app's fade slider says
+                    }
+                    ; [zone-state] "Window states...": the app's zones are only shown while its window is in a ticked state
+                    stHide := false
+                    if (app.st != 7 && !off) {
+                        stHide := !(PanelZones._WinState(e) & app.st)
+                    }
+                    why := blocked ? "blocked (excluded app, screen share, never-dim or automation paused)" : ""
+                    rc := (blocked || off) ? 0 : PanelZones._WinRect(e.hwnd)
+                    if (!rc && why = "" && !off) {
+                        why := "window not visible (minimized, hidden or cloaked)"
+                    }
+                    ; [zone-fullscreen] a browser in fullscreen (F11, a fullscreen YouTube video) has no tab strip or sidebar: its zones fade out
+                    if (rc && app.st = 7 && PanelZones._IsBrowserFullscreen(z.exe, rc)) {
+                        rc := 0
+                        why := "browser fullscreen"
+                    }
                     if rc {
                         PanelZones._Layout(e, rc)
                         ; monitor scope: on any other monitor the zones fade out; back on the chosen monitor they return
                         allowed := true
                         if (app.mon > 0 && app.mon <= PanelZones._MonRects.Length) {
                             allowed := (PanelZones._MonOf(rc) = app.mon)
+                            if !allowed {
+                                why := "window is on another monitor than the chosen one"
+                            }
                         }
-                        if allowed {
+                        if (allowed && !moving && !stHide) {
                             ; "clear while the mouse is over it": normal zone = mouse inside the shape;
                             ; inverted zone = mouse inside the window but outside the shape
                             inZone := false
@@ -484,7 +794,8 @@ class PanelZones {
                                 if z.inv {
                                     gate := cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b
                                 } else {
-                                    gate := cx >= e.x - 2 && cx < e.x + e.w + 2 && cy >= e.y - 2 && cy < e.y + e.h + 2
+                                    slack := (e.HasProp("awk") && e.awk) ? 8 : 2    ; [zone-stable] once cleared, the mouse may drift a few px past the edge
+                                    gate := cx >= e.x - slack && cx < e.x + e.w + slack && cy >= e.y - slack && cy < e.y + e.h + slack
                                 }
                             }
                             if (gate && !underDone) {
@@ -494,11 +805,16 @@ class PanelZones {
                                 underOwner := under ? DllCall("GetAncestor", "Ptr", under, "UInt", 3, "Ptr") : 0
                             }
                             if (gate && (underRoot = e.hwnd || underOwner = e.hwnd || PanelZones._OvApp(underRoot) = e.hwnd)) {
-                                inPoly := PanelZones._PtInPoly(cx, cy, e.abs)
-                                if z.inv {
-                                    inZone := !inPoly && cx >= rc.l && cx < rc.r && cy >= rc.t && cy < rc.b
-                                } else {
-                                    inZone := inPoly
+                                inZone := PanelZones._ZoneHit(z, e, rc, cx, cy)
+                                if (!inZone && e.HasProp("awk") && e.awk) {
+                                    ; [zone-stable] hysteresis: a zone that is already cleared stays cleared while the pointer is within 5 px
+                                    ; of it, so skimming along the edge no longer makes it flicker dim <-> clear
+                                    for d in [[-5, 0], [5, 0], [0, -5], [0, 5]] {
+                                        if PanelZones._ZoneHit(z, e, rc, cx + d[1], cy + d[2]) {
+                                            inZone := true
+                                            break
+                                        }
+                                    }
                                 }
                             }
                             if inZone {
@@ -515,6 +831,9 @@ class PanelZones {
                             target := awake ? 0 : full
                         }
                     }
+                    if (target = 0 && why != "" && !moving && e.af > 0) {
+                        PanelZones._Log("Zone '" z.name "' (" z.exe ") is fading out: " why)    ; a zone that vanishes by itself shows its reason here
+                    }
                     if (e.af < target) {
                         e.af := Min(target, e.af + stepF)
                     } else if (e.af > target) {
@@ -529,7 +848,7 @@ class PanelZones {
                     PanelZones._Log("Overlay update failed: " err.Message " (line " err.Line ", " err.What ")")
                 }
             }
-            PanelZones._SetPeriod(busy ? 16 : 33)
+            PanelZones._SetPeriod((busy || now < boostUntil) ? 16 : 33)
         } finally {
             if oldCtx {
                 DllCall("SetThreadDpiAwarenessContext", "Ptr", oldCtx, "Ptr")
@@ -622,6 +941,21 @@ class PanelZones {
         return 0
     }
 
+    ; True when the app is a browser (see the browser list on the General tab) and its window covers its whole monitor
+    static _IsBrowserFullscreen(exe, rc) {
+        if !BrowserChromeIsBrowserExe(exe) {
+            return false
+        }
+        cx := (rc.l + rc.r) // 2
+        cy := (rc.t + rc.b) // 2
+        for m in PanelZones._MonRects {
+            if (cx >= m[1] && cx < m[3] && cy >= m[2] && cy < m[4]) {
+                return (Abs(rc.l - m[1]) <= 2 && Abs(rc.t - m[2]) <= 2 && Abs(rc.r - m[3]) <= 2 && Abs(rc.b - m[4]) <= 2)
+            }
+        }
+        return false
+    }
+
     ; Finds the windows each zone belongs to; creates / removes overlays
     static _Scan(run) {
         PanelZones._RefreshMonitors()
@@ -643,7 +977,10 @@ class PanelZones {
                 }
                 key := idx "|" hwnd
                 seen[key] := true
-                if !PanelZones._Ov.Has(key) {
+                if PanelZones._Ov.Has(key) {
+                    PanelZones._Ov[key].miss := 0
+                    PanelZones._Ov[key].gone := false
+                } else {
                     try {
                         PanelZones._Ov[key] := PanelZones._Create(hwnd, z)
                     } catch as err {
@@ -652,13 +989,23 @@ class PanelZones {
                 }
             }
         }
+        ; [zone-stable] A window that drops out of the scan for a moment (tab title change, window animation, a brief style change)
+        ; keeps its overlay: it is only removed once it was missing from 2 scans in a row. Rebuilding an overlay restarted its fade
+        ; from 0 (the zone "flashed in and out"). A window that is really gone or hidden is already faded out by _Tick (_WinRect = 0).
         dead := []
         for key, e in PanelZones._Ov {
             if !seen.Has(key) {
-                dead.Push(key)
+                e.miss += 1
+                if (e.miss >= 2) {
+                    e.gone := true            ; _Tick fades it out; it is removed here once it is fully clear
+                    if (e.alpha <= 0) {
+                        dead.Push(key)
+                    }
+                }
             }
         }
         for key in dead {
+            try PanelZones._Log("Zone overlay for " PanelZones._Ov[key].z.exe " removed (window missing from two scans in a row)")
             try PanelZones._FreeMask(PanelZones._Ov[key])
             try PanelZones._Ov[key].ov.Destroy()
             PanelZones._Ov.Delete(key)
@@ -715,11 +1062,17 @@ class PanelZones {
                 DllCall("SetThreadDpiAwarenessContext", "Ptr", oldCtx, "Ptr")
             }
         }
+        ; [zone-flash] Owned by the app window: Windows then keeps the overlay directly above its app in the same step in which it raises
+        ; the app, so activating the app (click, title bar) can no longer un-dim the zone for a frame. Office apps (they mishandled mouse
+        ; input with an owned overlay) and elevated apps (refuse the owner change) keep the separate overlay kept in place by _KeepAbove.
+        if !RegExMatch(z.exe, "i)^(winword|excel|powerpnt|outlook|onenote|msaccess|visio|mspub)\.exe$") {
+            DllCall("SetWindowLongPtr", "Ptr", ov.Hwnd, "Int", -8, "Ptr", hwnd, "Ptr")    ; GWLP_HWNDPARENT = owner
+        }
         ; safety check: the overlay must be click-through (WS_EX_TRANSPARENT) or selecting text under a zone would not work
         if !(DllCall("GetWindowLongPtr", "Ptr", ov.Hwnd, "Int", -20, "Ptr") & 0x20) {
             PanelZones._Log("Overlay for " z.exe " is NOT click-through (WS_EX_TRANSPARENT missing)")
         }
-        return { hwnd: hwnd, ov: ov, z: z, alpha: 0, af: 0.0, shownAlpha: -1, shown: false, last: 0, dirty: false
+        return { hwnd: hwnd, ov: ov, z: z, alpha: 0, af: 0.0, miss: 0, gone: false, mv: 0, stT: 0, stV: 4, shownAlpha: -1, shown: false, last: 0, dirty: false
             , x: 0, y: 0, w: 1, h: 1, gx: 0, gy: 0, gw: 0, gh: 0
             , key: "", sz: "", winW: 0, winH: 0, rgnPending: true, hasRgn: false, abs: []
             , per: per, hbm: 0, mdc: 0, obm: 0, mkey: "", built: false }
@@ -814,7 +1167,7 @@ class PanelZones {
         z := e.z
         bs := z.cb ? PanelZones._Basis(e.hwnd, rc) : { l: rc.l, t: rc.t, w: w, h: h }
         dpi := (z.rw > 0) ? PanelZones._WinDpi(e.hwnd) : 0
-        key := rc.l "," rc.t "," w "," h "|" bs.l "," bs.t "," bs.w "," bs.h "|" dpi
+        key := rc.l "," rc.t "," w "," h "|" bs.l "," bs.t "," bs.w "," bs.h "|" dpi "|" (z.prop ? 1 : 0)
         if (key = e.key) {
             return
         }
@@ -834,7 +1187,7 @@ class PanelZones {
             pr := Max(pl + 1, rc.r - z.offR)
             pb := Max(pt + 1, rc.b - z.offB)
             base := [[pl, pt], [pr, pt], [pr, pb], [pl, pb]]
-        } else if (z.rw > 0 && z.rh > 0) {
+        } else if (z.rw > 0 && z.rh > 0 && !z.prop) {
             ; pixel-anchored (zones drawn with this version): keeps real sizes when the window changes
             k := (z.rdpi > 0 && dpi > 0) ? dpi / z.rdpi : 1
             fx := [], fy := []
@@ -847,7 +1200,8 @@ class PanelZones {
                 base.Push([xs[i], ys[i]])
             }
         } else {
-            ; older zones without a reference size: purely proportional
+            ; "Scale with window" (or older zones without a reference size): purely proportional to the window content, so the zone
+            ; covers the same part of the content in windowed, maximized and fullscreen
             for p in z.pts {
                 base.Push([bs.l + Round(p[1] * bs.w), bs.t + Round(p[2] * bs.h)])
             }
@@ -1162,6 +1516,15 @@ class PanelZones {
         e.hasRgn := true
     }
 
+    ; True when the point (x, y) counts as "on the zone": inside the shape, or for an inverted zone inside the window but outside the shape
+    static _ZoneHit(z, e, rc, x, y) {
+        inPoly := PanelZones._PtInPoly(x, y, e.abs)
+        if z.inv {
+            return !inPoly && x >= rc.l && x < rc.r && y >= rc.t && y < rc.b
+        }
+        return inPoly
+    }
+
     static _PtInPoly(x, y, pts) {
         n := pts.Length
         if (n < 3) {
@@ -1315,7 +1678,7 @@ class PanelZones {
 
         tb := Gui("+AlwaysOnTop +ToolWindow", "Draw zones - " exe)
         tb.SetFont("s9", "Segoe UI")
-        tb.AddText("w520", "Drag over the window to mark an area to dim. Every new drag adds the previous shape as its own zone (Add Zone / Enter adds it right away).`nFreeform: hold and trace the shape. Right-click clears the current shape. Esc = drop the current shape and finish.`nOr type exact pixel distances from the window edges below.")
+        tb.AddText("w520", "Drag over the window to mark an area to dim. Each shape is added as its own zone the moment you release the mouse.`nFreeform: hold and trace the shape. Right-click while dragging cancels that shape. Esc = finish.`nOr type exact pixel distances from the window edges below, then press Enter / Add Zone. Tick Invert before drawing.")
         rbRect := tb.AddRadio("xm w110 Checked", "Rectangle")
         rbFree := tb.AddRadio("x+10 w110", "Freeform")
         btnClear := tb.AddButton("x+20 w70", "Clear")
@@ -1381,7 +1744,7 @@ class PanelZones {
             }
             added.Push({ name: name, exe: exe, title: "", shape: st.free ? "free" : "rect", on: true, pts: zpts
                 , gl: 0, gt: 0, gr: 0, gb: 0, hover: true, delay: 2, dim: PanelZones.DimPct
-                , inv: !!chkInv.Value, pin: pin, cb: true, rw: refW, rh: refH, rdpi: refDpi, offL: offL, offT: offT, offR: offR, offB: offB
+                , inv: !!chkInv.Value, pin: pin, prop: false, cb: true, rw: refW, rh: refH, rdpi: refDpi, offL: offL, offT: offT, offR: offR, offB: offB
                 , feL: 0, feT: 0, feR: 0, feB: 0 })
             st.prev.Push({ pts: local_ })
             st.have := false
@@ -1468,6 +1831,9 @@ class PanelZones {
                 if (!lDown && prevL && st.drag) {
                     st.drag := false
                     st.have := st.free ? (st.pts.Length >= 3) : (Abs(st.x1 - st.x0) >= 4 && Abs(st.y1 - st.y0) >= 4)
+                    if st.have {
+                        commitFn()    ; [zone-autoadd] the finished shape becomes a zone as soon as the mouse button is released
+                    }
                 }
                 if GetKeyState("RButton", "P") {
                     st.have := false
@@ -1657,9 +2023,13 @@ class PanelZones {
         ctl := PanelZones._Ctl
         ctl["dark"] := dark
 
-        chkOn := g.AddCheckbox("x" lay.bx " y46 w" (lay.bw - 8) " Checked" (PanelZones._DEnabled ? 1 : 0), "Dim custom zones on chosen app windows")
+        chkOn := g.AddCheckbox("x" lay.bx " y46 w" (lay.bw - 168) " Checked" (PanelZones._DEnabled ? 1 : 0), "Dim custom zones on chosen app windows")
         StyleControlTheme(chkOn, dark)
         chkOn.SetFont("s9.5 bold " (dark ? "cFFFFFF" : "c000000"), "Segoe UI")
+        btnStates := g.AddButton("x" (lay.bx + lay.bw - 152) " y43 w152 h26", "Window states...")
+        StyleControlTheme(btnStates, dark)
+        RegisterTip(btnStates, "Choose per app when its zones are shown: only while the app is Fullscreen, Maximized and / or Windowed (like the Never Dim list). With a limited list the zones also stay on in a fullscreen browser, because you decide.")
+        btnStates.OnEvent("Click", (*) => PanelZones.OpenStates())
 
                 ; ---- app picker + zone settings table ----
         secApps := AddSectionBox(g, lay.bx, 72, lay.bw, 176, "Apps && Zones", dark)
@@ -1753,7 +2123,8 @@ class PanelZones {
             fedt.OnEvent("Change", ObjBindMethod(PanelZones, "_OnFeather", def[1]))
         }
         PanelZones._Tip(tFea, "Feather softens the edges of the selected rectangle zone. Every zone and every side has its own value; negative values soften inward. Not available for freeform or inverted zones.")
-        chkInv := g.AddCheckbox("x" lay.ix " y562 w" lay.iw, "Invert: dim the whole window except this zone")
+        chkInv := g.AddCheckbox("x" lay.ix " y562 w" (lay.iw - 170), "Invert: dim the whole window except this zone")
+        chkProp := g.AddCheckbox("x" (lay.ix + lay.iw - 160) " y562 w160", "Scale with window")
         chkPin := g.AddCheckbox("x" lay.ix " y586 w" lay.iw, "Pin rectangle to window edges (offsets in px from each window edge)")
         offE := Map()
         offCtrls := []
@@ -1769,9 +2140,12 @@ class PanelZones {
             oedt.OnEvent("Change", ObjBindMethod(PanelZones, "_OnOff", def[1]))
         }
         StyleControlTheme(chkInv, dark)
+        StyleControlTheme(chkProp, dark)
         StyleControlTheme(chkPin, dark)
         RegisterTip(chkInv, "Invert: everything in the window is dimmed EXCEPT this zone (handy to protect everything around a content area).")
         RegisterTip(chkPin, "Rectangles only. The zone is placed by the four offsets below, measured from the window edges, instead of by the shape you drew. Good for toolbars that stay glued to an edge.")
+        RegisterTip(chkProp, "On: the zone keeps the same relative place and size in the window content, so it covers the same part of the picture in windowed, maximized and fullscreen (video players, games, apps whose content scales). Off: the zone keeps its real pixel size and stays glued to the nearest window edge (sidebars, toolbars, panels that do not scale).")
+        chkProp.OnEvent("Click", (*) => PanelZones._OnProp())
         chkInv.OnEvent("Click", (*) => PanelZones._OnInvert())
         chkPin.OnEvent("Click", (*) => PanelZones._OnPin())
 
@@ -1795,6 +2169,7 @@ class PanelZones {
         ctl["offE"] := offE
         ctl["chkInv"] := chkInv
         ctl["chkPin"] := chkPin
+        ctl["chkProp"] := chkProp
         ctl["chkHover"] := chkHover
         ctl["edtDelay"] := edtDelay
 
@@ -1852,7 +2227,7 @@ class PanelZones {
         ctl["appKeep"] := [btnDelApp, chkAppOn, txtApp]
         ; app-level controls that follow the "App on" switch
         ctl["appAll"] := [tFade, sldFade, txtFade, tMon, ddlMon]
-        ctl["zoneAll"] := [btnDel, tLvl, sldDim, txtDim, chkBlk, tName, edtName, tExp, chkInv, chkPin, chkHover]
+        ctl["zoneAll"] := [btnDel, tLvl, sldDim, txtDim, chkBlk, tName, edtName, tExp, chkInv, chkProp, chkPin, chkHover]
         ctl["zoneAll"].Push(growCtrls*)
         ctl["pin"]    := [chkPin]
         ctl["off"]    := offCtrls
@@ -2229,6 +2604,7 @@ class PanelZones {
             a.dim := 100
             a.fade := 300
             a.mon := 0
+            a.st := 7
         }
         for z in PanelZones._DZones {
             z.dim := 100
@@ -2412,6 +2788,7 @@ class PanelZones {
             ctl["edtName"].Value := IsObject(z) ? z.name : ""
             ctl["chkInv"].Value := IsObject(z) ? (z.inv ? 1 : 0) : 0
             ctl["chkPin"].Value := IsObject(z) ? (z.pin ? 1 : 0) : 0
+            ctl["chkProp"].Value := IsObject(z) ? (z.prop ? 1 : 0) : 0
             ctl["chkHover"].Value := IsObject(z) ? (z.hover ? 1 : 0) : 0
             ctl["edtDelay"].Value := IsObject(z) ? z.delay : 2
         }
@@ -2557,6 +2934,15 @@ class PanelZones {
         z.inv := !!PanelZones._Ctl["chkInv"].Value
         PanelZones._ApplyEnabled()
         PanelZones._RefreshNode()
+        PanelZones._LivePreview()
+    }
+
+    static _OnProp() {
+        z := PanelZones._SelZone()
+        if (PanelZones._Filling || !IsObject(z) || !PanelZones._DEnabled) {
+            return
+        }
+        z.prop := !!PanelZones._Ctl["chkProp"].Value
         PanelZones._LivePreview()
     }
 

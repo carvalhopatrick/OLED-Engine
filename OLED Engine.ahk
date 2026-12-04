@@ -1,5 +1,9 @@
 ﻿#Requires AutoHotkey v2.0
 #SingleInstance Force
+; Free-spin mouse wheels (e.g. Logitech Hyper-Fast) and scrolling during startup send many wheel events per second, which
+; trips AutoHotkey's runaway-hotkey warning ("71 hotkeys have been received"). Raise the limit before any hotkeys exist.
+A_MaxHotkeysPerInterval := 100000
+A_HotkeyInterval := 1000
 ; Enable Per-Monitor v2 DPI awareness before any GUI or tray icon is created
 if !DllCall("SetProcessDpiAwarenessContext", "Ptr", -4, "Ptr") {
 DllCall("SetProcessDPIAware")
@@ -161,9 +165,9 @@ UI_Dark_Mode                  := true        ; [true / false] true = Dark Mode, 
 Debug_Log_Enabled             := false        ; [true / false] Default OFF; write live state/context/HDR/dim telemetry to log file
 Debug_Log_Path                := ""        ; [File path] Custom log file path (blank = logs\debug.log next to the app)
 Sound_Volume_Step             := 1        ; 0, 1, 2, 3 (4 click positions total)
-UI_Custom_Color               := "540300"        ; [Blank or RRGGBB hex] Custom background color for the menu / Settings UI (blank = plain Dark or Light mode)
+UI_Custom_Color               := "000000"        ; [Blank or RRGGBB hex] Custom background color for the menu / Settings UI (blank = plain Dark or Light mode)
 UI_Accent_Mode                := "custom"        ; ["windows" / "custom"] windows = follow the Windows accent color
-UI_Backdrop                   := "micaalt"        ; ["none" / "mica" / "micaalt" / "acrylic"] Windows 11 (22H2+) window material for the menu / Settings UI. While it is on, the window background comes from the material and the custom background color is not used.
+UI_Backdrop                   := "none"        ; ["none" / "mica" / "micaalt" / "acrylic"] Windows 11 (22H2+) window material for the menu / Settings UI. While it is on, the window background comes from the material and the custom background color is not used.
 UI_Accent_Color               := "00C4C4"        ; [RRGGBB hex] used when UI_Accent_Mode is "custom"
 OLED_Refresh_Reminder_Enabled := true        ; [true / false] Optional toggle for manual OSD pixel refresh reminders
 OLED_Refresh_Reminder_Days    := 7        ; [Days] Days part of reminder interval
@@ -180,7 +184,7 @@ Wake_Sound_Name               := "Calm Rise"        ; [Sound name, same list as 
 ; --- Monitor 1 SDR / Unified Idle Delays ---
 Primary_SDR_Desktop_Sec       := 23        ; [Seconds] Monitor 1 idle delay on Desktop
 Primary_SDR_Normal_Sec        := 35        ; [Seconds] Monitor 1 idle delay in Standard Games
-Primary_SDR_Comp_Sec          := 60        ; [Seconds] Monitor 1 idle delay in Competitive Games
+Primary_SDR_Comp_Sec          := 90        ; [Seconds] Monitor 1 idle delay in Competitive Games
 Primary_SDR_Paused_Sec        := 10        ; [Seconds] Monitor 1 idle delay when a Video is PAUSED
 
 ; --- Monitor 1 HDR Idle Delays (Used when Separate HDR & SDR Profiles is ON and in HDR) ---
@@ -328,7 +332,7 @@ Browser_Dim_Enabled           := false
 Browser_Dim_Percent           := 100        ; 0-100 (100 = pure black)
 Browser_Dim_Delay_Sec         := 4
 Browser_Dim_VideoOnly         := false
-Browser_Dim_FallbackH         := 90         ; px at 100% scaling, used when the page area can't be measured (Firefox)
+Browser_Dim_FallbackH         := 90         ; no longer used: the fallback height box is built and saved by Zone Dimming (shown on the top row of the Browser tab)
 BrowserOverlays               := Map()
 BrowserPreviewUntil           := 0
 BrowserPreviewPct             := 100
@@ -368,7 +372,7 @@ Default_Browser_Processes      := Browser_Processes.Clone()
 ; ==============================================================================
 ; 1. CONSTANTS & DERIVED RUNTIME VALUES
 ; ==============================================================================
-APP_VERSION           := "2.3.0"
+APP_VERSION           := "2.3.1"
 BUILD_ID              := "browser-1"   ; dev build name, keep in step with the newest @CHANGELOG entry
 MAX_MONITORS          := 8
 ExtraDynamicMonCfg    := Map()
@@ -390,7 +394,7 @@ LoadSettingsFromIni()
 TaskbarDimming.Init()
 
 ZoneDimming.Init(
-    MarkSettingsDirty,
+    BrowserLivePreview,
     BrowserChromeApplySettings,
     (monIdx) => (monIdx = MonitorGetPrimary() ? Primary_Auto_Enabled : !!GetExtraMonSetting(monIdx, "Auto"))
 )
@@ -5566,6 +5570,10 @@ OpenSettingsGui(initialTab := 0) {
         boxLog := AddSectionBox(g, lay.bx, aboutY, lay.bw, 24 + logEditH + 14, logTitleText, UI_Dark_Mode)
         txtLogTitle := boxLog.title
         changelogEntries := [
+            ["Version", "2.3.1"],
+            ["Fixes", "Missing Browsers in Browsers Tab: Fixed Yandex Browser and newly added browsers not appearing in the Browsers tab."],
+            ["Fixes", "Browsers Tab Selection & Removal: Fixed an issue preventing browsers from being selected or removed properly in the Browsers tab."],
+            ["Fixes", "Custom Zone Scaling Across Window Modes: Fixed custom zones not scaling properly when switching between windowed, maximized, and fullscreen modes."],
             ["Version", "2.3.0"],
             ["New", "Per-Monitor Browser Dimming & Custom Zones: Configure Browser Dimming and Custom Zones independently per display. Dragging a zoned window onto an unassigned monitor automatically hides its zones and restores them when moved back."],
             ["New", "Multi-Zone Selection & Per-Zone Controls: Draw or select multiple zones in a single session instead of configuring one app at a time. Each zone now supports its own exclusive Dim Level, Fade speed, Blackout toggle, edge feathering, and customizable re-dim delay after hover-clear."],
@@ -9295,7 +9303,7 @@ FormatBrowserFade(ms) {
 }
 ; GUI -> logic: Browser tab. Logic: BrowserDimmer.ahk, scripts\Zone Dimming.ahk
 BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_FallbackH, Browser_Dim_Fade_Ms
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms
     global BrowserUi, SettingsLayout, SettingsTabsCtrl
     if !IsObject(tabs) {
         tabs := SettingsTabsCtrl
@@ -9314,10 +9322,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     tDelay := g.AddText("x" lay.ix " y99 w" lay.lblW " +0x100", "Dim after (s)")
     edtDelay := g.AddEdit("x" lay.e1 " y96 w" lay.edW " Number Limit4")
     udDelay := g.AddUpDown("+0x80 Range1-3600", Browser_Dim_Delay_Sec)
-    tH := g.AddText("x" lay.c2x " y99 w" lay.lblW " +0x100", "Fallback height (px)")
-    edtH := g.AddEdit("x" lay.e2 " y96 w" lay.edW " Number Limit3")
-    udH := g.AddUpDown("+0x80 Range20-400", Browser_Dim_FallbackH)
-    chkVid := g.AddCheckbox("x" lay.ix " y132 w" lay.iw " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
+    chkVid := g.AddCheckbox("x" lay.ix " y132 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
 
     AddSectionBox(g, lay.bx, 176, lay.bw, 166, "Dim Level && Fade  (0% = Disabled)", dark)
     tLvl := g.AddText("x" lay.ix " y202 w" lay.dLblW " +0x100", "Dim Level")
@@ -9334,7 +9339,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y276 w" lay.rstW " h26", "Reset Defaults")
     txtStat := g.AddText("x" lay.ix " y312 w" lay.iw " h20 +0x100", "")
 
-    for c in [tDelay, edtDelay, udDelay, tH, edtH, udH, chkVid, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
+    for c in [tDelay, edtDelay, udDelay, chkVid, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
         StyleControlTheme(c, dark)
     }
     StyleControlTheme(txtStat, dark, true)
@@ -9349,19 +9354,21 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
         helpY += lineH + 3
     }
     boxHelp.Move(, , , helpY - 346 + 4)
-    ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 10, lay.bw)
+    ; the Fallback height box and the "Force fallback height" switch (logic lives in Zone Dimming) are drawn in the top box
+    ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 10, lay.bw
+        , { lx: lay.c2x, ly: 99, lw: lay.lblW, ex: lay.e2, ey: 96, ew: lay.edW
+        , mx: lay.c2x + 14, my: 132, mw: lay.ir - (lay.c2x + 14) })
 
     RegisterTip(chkOn, "Master switch for the browser toolbar dimmer. Click Apply or Save & Close to use your changes.")
     RegisterTip(edtDelay, "Seconds the toolbar must be unused before it dims.")
-    RegisterTip(edtH, "Height of the tabs + toolbar at 100% Windows scaling (scaled automatically). Raise it if Firefox's toolbar is only partly covered.")
     RegisterTip(chkVid, "On: the toolbar only dims while a video plays on the same monitor.")
     RegisterTip(sld, "How dark the strip gets. 100% is pure black (#000000).")
     RegisterTip(chkBlk, "Sets the Dim Level to 100% pure black.")
     RegisterTip(sldFade, "Fade-in and fade-out duration in milliseconds (0 = instant).")
     RegisterTip(btnTest, "Dims the toolbar of every visible browser window for 3 seconds using the values shown here, even before you click Apply.")
-    RegisterTip(btnReset, "Restores the default delay, dim level, fade speed, and height. Click Apply to keep them.")
+    RegisterTip(btnReset, "Restores the default delay, dim level and fade speed. Click Apply to keep them.")
 
-    autoCtrls := [tDelay, edtDelay, udDelay, tH, edtH, udH, chkVid]
+    autoCtrls := [tDelay, edtDelay, udDelay, chkVid]
 
     OnBrToggle(*) {
         SetControlsEnabled(autoCtrls, !!chkOn.Value)
@@ -9391,7 +9398,6 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
     }
     OnBrReset(*) {
         udDelay.Value := 4
-        udH.Value := 90
         chkVid.Value := 0
         sld.Value := 100
         txtPct.Text := "100%"
@@ -9415,10 +9421,9 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
             : "Nothing to dim: open a browser (not minimized or fullscreen) and check the level is above 0%."
     }
     OnBrTest(*) {
-        global BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewH, BrowserPreviewFadeMs, Browser_Dim_FallbackH
+        global BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewFadeMs
         BrowserPreviewPct := sld.Value
         BrowserPreviewFadeMs := sldFade.Value
-        BrowserPreviewH := BrowserNum(edtH.Value, Browser_Dim_FallbackH, 20, 400)
         BrowserPreviewUntil := A_TickCount + 3000
         BrowserChromeApplySettings()
         SetTimer(ReportTest, -700)
@@ -9427,7 +9432,6 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
     chkOn.OnEvent("Click", OnBrToggle)
     chkVid.OnEvent("Click", MarkSettingsDirty)
     edtDelay.OnEvent("Change", MarkSettingsDirty)
-    edtH.OnEvent("Change", MarkSettingsDirty)
     sld.OnEvent("Change", OnBrSlider)
     sldFade.OnEvent("Change", OnBrFade)
     chkBlk.OnEvent("Click", OnBrBlack)
@@ -9435,13 +9439,13 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
     btnReset.OnEvent("Click", OnBrReset)
     SetControlsEnabled(autoCtrls, !!Browser_Dim_Enabled)
 
-    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, edtH: edtH, chkVid: chkVid }
+    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, chkVid: chkVid }
 }
 
 ; Called by Apply / Save & Close (the presets file is saved right after by CommitSettingsFromGui)
 CommitBrowserTab() {
     global BrowserUi
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_FallbackH, Browser_Dim_Fade_Ms
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms
     if !IsObject(BrowserUi) {
         return
     }
@@ -9450,14 +9454,22 @@ CommitBrowserTab() {
     Browser_Dim_Fade_Ms := BrowserUi.sldFade.Value
     Browser_Dim_VideoOnly := !!BrowserUi.chkVid.Value
     Browser_Dim_Delay_Sec := BrowserNum(BrowserUi.edtDelay.Value, Browser_Dim_Delay_Sec, 1, 3600)
-    Browser_Dim_FallbackH := BrowserNum(BrowserUi.edtH.Value, Browser_Dim_FallbackH, 20, 400)
     ; Show what was really stored (blank or out-of-range input gets corrected)
     if (BrowserUi.edtDelay.Value != String(Browser_Dim_Delay_Sec)) {
         BrowserUi.edtDelay.Value := Browser_Dim_Delay_Sec
     }
-    if (BrowserUi.edtH.Value != String(Browser_Dim_FallbackH)) {
-        BrowserUi.edtH.Value := Browser_Dim_FallbackH
+    BrowserChromeApplySettings()
+}
+
+; Zone Dimming edits (heights, feather, sidebars, fallback height...) show up live: refresh a 3 s preview on every change
+BrowserLivePreview() {
+    global BrowserUi, BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewFadeMs
+    MarkSettingsDirty()
+    if IsObject(BrowserUi) {
+        try BrowserPreviewPct := BrowserUi.sld.Value
+        try BrowserPreviewFadeMs := BrowserUi.sldFade.Value
     }
+    BrowserPreviewUntil := A_TickCount + 3000
     BrowserChromeApplySettings()
 }
 

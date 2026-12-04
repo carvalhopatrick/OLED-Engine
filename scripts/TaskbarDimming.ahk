@@ -29,6 +29,7 @@ class TaskbarDimming {
     static Percent  := 60            ; 0-100, 100 = taskbar fully see-through
     static Monitors := "all"         ; "all" or a list such as "1,3"
     static Style    := "transparent" ; "transparent" (see-through taskbar) or "darken" (black layer over the taskbar)
+    static NoHoverUndim := false     ; true = the mouse over the taskbar does NOT make it fully visible (Start / flyout focus still does)
 
     ; ---- tuning ---------------------------------------------------------------
     static TICK_MS         := 33     ; fade / hover poll
@@ -111,6 +112,7 @@ class TaskbarDimming {
             this.Monitors := (m = "") ? "all" : m
             sty := StrLower(Trim(IniRead(IniPath, "TaskbarDim", "Style", "transparent")))
             this.Style := (sty = "darken") ? "darken" : "transparent"
+            this.NoHoverUndim := (IniRead(IniPath, "TaskbarDim", "NoHoverUndim", "0") = "1")
         }
     }
 
@@ -120,6 +122,7 @@ class TaskbarDimming {
         try IniWrite(this.Percent,         IniPath, "TaskbarDim", "Percent")
         try IniWrite(this.Monitors,        IniPath, "TaskbarDim", "Monitors")
         try IniWrite(this.Style,           IniPath, "TaskbarDim", "Style")
+        try IniWrite(this.NoHoverUndim ? 1 : 0, IniPath, "TaskbarDim", "NoHoverUndim")
     }
 
     ; Starts / stops the timer to match the current settings.
@@ -185,13 +188,15 @@ class TaskbarDimming {
         }
         ui.chk  := g.AddCheckbox("x" lay.ix " y" y " w150 Checked" (this.Enabled ? 1 : 0), "Dim the taskbar")
         ui.sty  := g.AddDDL("x" (lay.ix + 154) " y" (y - 2) " w" (lay.colW - 154) " r2 Choose" (this.Style = "darken" ? 2 : 1), ["Style: Transparent", "Style: Darken"])
-        ui.auto := g.AddCheckbox("x" lay.c2x " y" y " w" lay.colW " Checked" (autoHideOn ? 1 : 0), "Auto-hide the taskbar in Windows")
+        ui.auto := g.AddCheckbox("x" lay.c2x " y" y " w176 Checked" (autoHideOn ? 1 : 0), "Auto-hide the taskbar")
         ui.lbl  := g.AddText("x" lay.ix " y" (y + 32) " w72 +0x100", "Dim level")
         ui.sld  := g.AddSlider("x" (lay.ix + 74) " y" (y + 30) " w" (lay.colW - 74 - 50) " NoTicks ToolTip +AltSubmit Range0-100", this.Percent)
         ui.pct  := g.AddText("x" (lay.ix + lay.colW - 46) " y" (y + 32) " w46 +0x100", this.Percent "%")
         ui.lblM := g.AddText("x" lay.c2x " y" (y + 32) " w74 +0x100", "Monitors")
         ui.ddl  := g.AddDDL("x" (lay.c2x + 76) " y" (y + 29) " w" (lay.colW - 76) " r8 Choose" sel, items)
-        for c in [ui.chk, ui.sty, ui.auto, ui.lbl, ui.sld, ui.pct, ui.lblM, ui.ddl] {
+        hoverX := lay.c2x + 182    ; right of "Auto-hide the taskbar", same row
+        ui.hover := g.AddCheckbox("x" hoverX " y" y " w" (lay.c2x + lay.colW - hoverX) " Checked" (this.NoHoverUndim ? 0 : 1), "Undim on hover")
+        for c in [ui.chk, ui.sty, ui.auto, ui.lbl, ui.sld, ui.pct, ui.lblM, ui.ddl, ui.hover] {
             StyleControlTheme(c, darkMode)
         }
         RegisterTip(ui.chk, "Dims the Windows taskbar (including the Windows logo). See 'Style' for how. It becomes fully visible while your mouse is over it and while a game or video is fullscreen. Also works with 'Auto-hide the taskbar': it brightens while you hover it after it slides in, and dims again when you leave.")
@@ -200,7 +205,9 @@ class TaskbarDimming {
         RegisterTip(ui.ddl, "Which monitor's taskbar gets dimmed.")
 
         ; The two toggles are independent: both on = the auto-hidden taskbar appears at the dim level.
-        sync := (*) => SetControlsEnabled([ui.sty, ui.lbl, ui.sld, ui.pct, ui.lblM, ui.ddl], !!ui.chk.Value)
+        RegisterTip(ui.hover, "On: the taskbar becomes fully visible while the mouse is over it, while you click its icons and while Start or a tray flyout is open. Off: it stays dimmed at the Dim level whatever you do with the mouse or the taskbar.")
+        ui.hover.OnEvent("Click", (*) => (MarkSettingsDirty(), this.Preview()))
+        sync := (*) => SetControlsEnabled([ui.sty, ui.lbl, ui.sld, ui.pct, ui.lblM, ui.ddl, ui.hover], !!ui.chk.Value)
         ui.chk.OnEvent("Click", (*) => (sync(), MarkSettingsDirty(), this.Preview()))
         ui.auto.OnEvent("Click", (*) => (sync(), this.Preview()))
         ui.sld.OnEvent("Change", (*) => (
@@ -217,6 +224,7 @@ class TaskbarDimming {
         fix := (*) => (SetTimer(() => this.RepaintToggle(ui.auto, ui.chk), -40), SetTimer(() => this.RepaintToggle(ui.auto, ui.chk), -250))
         ui.auto.OnEvent("Click", fix)
         ui.chk.OnEvent("Click", fix)
+        ui.hover.OnEvent("Click", (*) => (SetTimer(() => this.RepaintToggle(ui.hover, ui.hover), -40), SetTimer(() => this.RepaintToggle(ui.hover, ui.hover), -250)))
         sync()
         this.Ui := ui
         return ui.auto
@@ -308,6 +316,7 @@ class TaskbarDimming {
 
     static ReadUi(ui) {
         this.Enabled := !!ui.chk.Value
+        this.NoHoverUndim := !ui.hover.Value
         this.Percent := Max(0, Min(100, Integer(ui.sld.Value)))
         newStyle := (ui.sty.Value = 2) ? "darken" : "transparent"
         if (newStyle != this.Style) {
@@ -426,7 +435,7 @@ class TaskbarDimming {
                 fl := NumGet(fgRect, 0, "Int"), ft := NumGet(fgRect, 4, "Int"), fr := NumGet(fgRect, 8, "Int"), fb := NumGet(fgRect, 12, "Int")
                 shellFocus := (fr > fl && fb > ft && fl < tr + 16 && fr > tl - 16 && ft < tb + 16 && fb > tt - 16)
             }
-            if (hovering || shellFocus) {
+            if (!this.NoHoverUndim && (hovering || shellFocus)) {    ; "Undim on hover" off: neither the mouse nor a click / flyout on the taskbar brightens it
                 st.clearUntil := now + this.HOVER_RELEASE_MS
             }
             clear := (now < st.clearUntil)
