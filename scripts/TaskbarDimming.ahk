@@ -496,20 +496,41 @@ class TaskbarDimming {
     static SyncTaskbars() {
         this.AutoHideOn := this.QueryAutoHide()
         found := Map()
-        for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
-            for hwnd in WinGetList("ahk_class " cls) {
-                monIdx := this.MonitorIndexOf(hwnd)
-                if (monIdx && this.IsMonitorEnabled(monIdx)) {
-                    found[hwnd] := monIdx
+        ; The shell can hide the taskbar briefly during the Start animation.
+        ; Keep its state until the window is actually removed.
+        previousHidden := A_DetectHiddenWindows
+        DetectHiddenWindows(true)
+        try {
+            for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+                for hwnd in WinGetList("ahk_class " cls) {
+                    monIdx := this.MonitorIndexOf(hwnd)
+                    if (monIdx && this.IsMonitorEnabled(monIdx)) {
+                        found[hwnd] := monIdx
+                    }
                 }
             }
+        } finally {
+            DetectHiddenWindows(previousHidden)
         }
-        ; drop entries whose taskbar is gone (Explorer restart, monitor unplugged, monitor switched off in the list)
         gone := []
         for hwnd, st in this.States {
-            if !found.Has(hwnd) {
-                gone.Push(hwnd)
+            if found.Has(hwnd) {
+                continue
             }
+            ; Start can cause window enumeration to omit a taskbar that still exists.
+            ; Check the tracked handle directly before discarding its overlay.
+            name := Buffer(64 * 2)
+            if DllCall("GetClassNameW", "Ptr", hwnd, "Ptr", name, "Int", 64) {
+                cls := StrGet(name, "UTF-16")
+                if (cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd") {
+                    monIdx := this.MonitorIndexOf(hwnd)
+                    if (monIdx && this.IsMonitorEnabled(monIdx)) {
+                        found[hwnd] := monIdx
+                        continue
+                    }
+                }
+            }
+            gone.Push(hwnd)
         }
         for hwnd in gone {
             this.DestroyState(hwnd)
@@ -626,48 +647,66 @@ class TaskbarDimming {
     ; ==========================================================================
     ; Darken style: a black click-through layer directly above the taskbar
     ; ==========================================================================
-    ; st.cur (0..255) is the layer's opacity, so it fades in / out with exactly the same hover, fullscreen and auto-hide
-    ; rules as the Transparent style. The layer follows the visible part of the taskbar and is kept just above it in the
-    ; z-order (checked every tick, so it is put back if Windows raises the taskbar). Flyouts such as Start stay above it.
+    ; Keep the overlay window in place when Start or a taskbar flyout takes
+    ; focus. Fading to zero avoids hiding and reordering it as the shell animates.
     static ApplyDarken(hwnd, st, il, it, iw, ih, slidAway) {
-        if (st.applied != -1) {                ; never leave the taskbar see-through while in this style
+        if (st.applied != -1) {
             this.RestoreTaskbar(hwnd)
             st.applied := -1
         }
-        if (st.cur <= 0 || slidAway) {
-            this.HideOverlay(st)
-            return
-        }
         if !st.ov {
-            g := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08000020 -DPIScale")    ; no-activate + click-through
+            if (slidAway || st.cur <= 0) {
+                return
+            }
+            ; WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT
+            g := Gui("-Caption +ToolWindow +AlwaysOnTop +E0x08080020 -DPIScale")
             g.BackColor := "000000"
             st.ov := g
             st.ovHwnd := g.Hwnd
-            st.ovAlpha := -1
-            st.ovShown := false
-            st.ovRect := ""
         }
-        a := Max(1, Min(255, st.cur))
-        if (a != st.ovAlpha) {
-            try WinSetTransparent(a, "ahk_id " st.ovHwnd)
-            st.ovAlpha := a
-        }
-        rectKey := il "," it "," iw "," ih
-        prev := DllCall("GetWindow", "Ptr", hwnd, "UInt", 3, "Ptr")        ; GW_HWNDPREV: the window just above the taskbar
-        if (prev = st.ovHwnd) {
-            if (!st.ovShown || rectKey != st.ovRect) {
-                ; SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
-                DllCall("SetWindowPos", "Ptr", st.ovHwnd, "Ptr", 0, "Int", il, "Int", it, "Int", iw, "Int", ih, "UInt", 0x54)
+
+        alpha := slidAway ? 0 : Max(0, Min(255, st.cur))
+        if !slidAway {
+            rectKey := il "," it "," iw "," ih
+            flags := 0x54   ; SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            after := 0
+            if (alpha > 0 && hwnd) {
+                ; Leave the stacking alone when the overlay already covers the taskbar.
+                ; Explorer can raise its taskbar above the overlay after a flyout closes.
+                aboveTaskbar := DllCall("GetWindow", "Ptr", hwnd, "UInt", 3, "Ptr")
+                candidate := aboveTaskbar
+                while (candidate && candidate != st.ovHwnd) {
+                    candidate := DllCall("GetWindow", "Ptr", candidate, "UInt", 3, "Ptr")
+                }
+                if !candidate {
+                    after := aboveTaskbar ? aboveTaskbar : -1
+                    flags := 0x50   ; SWP_NOACTIVATE | SWP_SHOWWINDOW
+                }
+            }
+
+            if (!st.ovShown || rectKey != st.ovRect || after) {
+                ; Give a new layered window zero opacity before making it visible.
+                if (st.ovAlpha < 0 && !this.SetOverlayOpacity(st, 0)) {
+                    return
+                }
+                if !DllCall("SetWindowPos", "Ptr", st.ovHwnd, "Ptr", after, "Int", il, "Int", it, "Int", iw, "Int", ih, "UInt", flags) {
+                    return
+                }
                 st.ovShown := true
                 st.ovRect := rectKey
             }
-        } else {
-            ; slot the layer in directly above the taskbar (HWND_TOPMOST when the taskbar is the top window)
-            after := prev ? prev : -1
-            DllCall("SetWindowPos", "Ptr", st.ovHwnd, "Ptr", after, "Int", il, "Int", it, "Int", iw, "Int", ih, "UInt", 0x50)
-            st.ovShown := true
-            st.ovRect := rectKey
         }
+        if (alpha != st.ovAlpha) {
+            this.SetOverlayOpacity(st, alpha)
+        }
+    }
+
+    static SetOverlayOpacity(st, alpha) {
+        if !DllCall("SetLayeredWindowAttributes", "Ptr", st.ovHwnd, "UInt", 0, "UChar", alpha, "UInt", 2) {
+            return false
+        }
+        st.ovAlpha := alpha
+        return true
     }
 
     static HideOverlay(st) {
