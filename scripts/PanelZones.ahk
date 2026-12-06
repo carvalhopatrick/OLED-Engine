@@ -2685,7 +2685,8 @@ class PanelZones {
     static _FitCols(lv) {
         rc := Buffer(16, 0)
         DllCall("GetClientRect", "Ptr", lv.Hwnd, "Ptr", rc)
-        usable := NumGet(rc, 8, "Int") - DllCall("GetSystemMetrics", "Int", 2, "Int") - 2
+        dpiScale := A_ScreenDPI / 96
+        usable := Floor((NumGet(rc, 8, "Int") - DllCall("GetSystemMetrics", "Int", 2, "Int")) / dpiScale) - 4
         if (usable < 100) {
             usable := 100
         }

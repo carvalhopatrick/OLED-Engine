@@ -46,6 +46,7 @@ class ZoneDimming {
     static _IsDirty                := false
     static _Loading                := false     ; true while the boxes are being filled from a row (not a user edit)
     static _Controls               := Map()
+    static _Layout                 := ""
 
     ; --- Integration Callbacks (wired from OLED Engine.ahk) ---
     static OnDirtyCallback           := ""   ; Called when user edits a setting (enables Apply button)
@@ -438,16 +439,18 @@ class ZoneDimming {
   global UI_Dark_Mode
         dark := IsSet(UI_Dark_Mode) ? UI_Dark_Mode : true
 
-        boxH := 152
+        boxH := 170
+        tabY := 14
         try {
             tabCtrl.GetPos(&tabX, &tabY, &tabW, &tabH)
             if (tabH > 0) {
-                boxH := Max(152, (tabY + tabH - 12) - y)
+                boxH := Max(250, (tabY + tabH - 12) - y)
             }
         }
-        ; Compact, evenly spaced layout: monitor scope on top, a gap, then the per-browser options and a smaller table.
-        lvH  := Max(40, Min(140, boxH - 185))
-        boxH := 185 + lvH
+        ; Compact, evenly spaced layout: monitor scope on top, per-browser options, then the browser list filling the remaining height.
+        lvH  := Max(80, boxH - 170)
+        boxH := 170 + lvH
+        ZoneDimming._Layout := { x: x, y: y, w: w, tabY: tabY }
 
         grp := AddSectionBox(guiObj, x, y, w, boxH, "Monitor Scope && Per-Browser Toolbar Heights && Feather", dark)
         ZoneDimming._Controls["Group"] := grp
@@ -456,28 +459,28 @@ class ZoneDimming {
         if !IsObject(top) {
             top := { lx: x + 222, ly: y + 24, lw: 88, ex: x + 314, ey: y + 21, ew: 54, mx: x + 14, my: y + 21, mw: 200 }
         }
-        cbMonAware := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 320, y + 46, w - 334), "Only monitors with dimming enabled")
+        cbMonAware := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 320, y + 44, w - 334), "Only monitors with dimming enabled")
         cbMonAware.Value := ZoneDimming._DraftMonitorAware
         cbMonAware.OnEvent("Click", (*) => ZoneDimming._OnToggleChanged())
         ZoneDimming._Controls["MonitorAware"] := cbMonAware
 
-             cbPerBrowser := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 14, y + 46, 290), "Custom toolbar height per browser")
+        cbPerBrowser := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 14, y + 44, 290), "Custom toolbar height per browser")
         cbPerBrowser.Value := ZoneDimming._DraftPerBrowser
         cbPerBrowser.OnEvent("Click", (*) => ZoneDimming._OnToggleChanged())
         ZoneDimming._Controls["PerBrowser"] := cbPerBrowser
 
-              ; row 3: default feather of the toolbar overlay's bottom edge (+ outward below the strip, - inward) and the monitor scope
-        lblFeG := guiObj.AddText(Format("x{} y{} w100 +0x100", x + 14, y + 76), "Default feather")
+        ; row 3: default feather of the toolbar overlay's bottom edge (+ outward below the strip, - inward) and the monitor scope
+        lblFeG := guiObj.AddText(Format("x{} y{} w100 +0x100", x + 14, y + 73), "Default feather")
         ZoneDimming._Controls["LblFeG"] := lblFeG
-        edFeG := guiObj.AddEdit(Format("x{} y{} w54", x + 116, y + 73), ZoneDimming._DraftFeather)
+        edFeG := guiObj.AddEdit(Format("x{} y{} w54", x + 116, y + 70), ZoneDimming._DraftFeather)
         udFeG := guiObj.AddUpDown("+0x80 Range-200-200", ZoneDimming._DraftFeather)
         ZoneDimming._Controls["EdFeG"] := edFeG
         ZoneDimming._Controls["UdFeG"] := udFeG
         edFeG.OnEvent("Change", (*) => ZoneDimming._OnGlobalFeather())
 
-        lblMon := guiObj.AddText(Format("x{} y{} w52 +0x100", x + 182, y + 76), "Show on")
+        lblMon := guiObj.AddText(Format("x{} y{} w60 +0x100", x + 178, y + 73), "Show on")
         monItems := ZoneDimming._BuildMonChoices()
-        ddlMon := guiObj.AddDropDownList(Format("x{} y{} w{} r10", x + 236, y + 72, w - 28 - 222), monItems)
+        ddlMon := guiObj.AddDropDownList(Format("x{} y{} w{} r10", x + 240, y + 69, w - 254), monItems)
         pick := 1
         for mi, mk in ZoneDimming._MonChoices {
             if (mk = ZoneDimming._DraftMonMask) {
@@ -489,7 +492,7 @@ class ZoneDimming {
         ZoneDimming._Controls["LblMon"] := lblMon
         ZoneDimming._Controls["DdlMon"] := ddlMon
 
-             cbSide := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 14, y + 21, w - 28), "Also dim vertical tabs && sidebars")
+        cbSide := guiObj.AddCheckBox(Format("x{} y{} w{}", x + 14, y + 20, w - 28), "Also dim vertical tabs && sidebars")
         cbSide.Value := ZoneDimming._DraftSideDim
         cbSide.OnEvent("Click", (*) => ZoneDimming._OnToggleChanged())
         ZoneDimming._Controls["SideDim"] := cbSide
@@ -510,65 +513,65 @@ class ZoneDimming {
         ZoneDimming._Controls["ForceFB"] := cbFB
 
         ; row 4: per-browser table editor. Edits to Height / Feather change the row of the browser in the box straight away.
-        rowY := y + 113
-        lblProc := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 14, rowY + 3), "Browser:")
+        rowY := y + 100
+        lblProc := guiObj.AddText(Format("x{} y{} w52 +0x100", x + 14, rowY + 3), "Browser:")
         ZoneDimming._Controls["LblProc"] := lblProc
 
         presets := []
         for b in ZoneDimming.KnownBrowsers
             presets.Push(b[2])
-        cmbProc := guiObj.AddComboBox(Format("x{} y{} w100 r12", x + 60, rowY), presets)
+        cmbProc := guiObj.AddComboBox(Format("x{} y{} w100 r12", x + 68, rowY), presets)
         try SendMessage(0x0160, 170, 0, cmbProc.Hwnd)   ; CB_SETDROPPEDWIDTH: wider list so long names fit
         cmbProc.Text := "Brave"
         ZoneDimming._Controls["CmbProc"] := cmbProc
         cmbProc.OnEvent("Change", (*) => ZoneDimming._OnProcTyped())
 
-        lblPx := guiObj.AddText(Format("x{} y{} w40 +0x100", x + 164, rowY + 3), "Height")
+        lblPx := guiObj.AddText(Format("x{} y{} w42 +0x100", x + 174, rowY + 3), "Height")
         ZoneDimming._Controls["LblPx"] := lblPx
 
-        edPx := guiObj.AddEdit(Format("x{} y{} w50 Number", x + 206, rowY), "80")
+        edPx := guiObj.AddEdit(Format("x{} y{} w52 Number", x + 218, rowY), "80")
         udPx := guiObj.AddUpDown("Range20-400", 80)
         ZoneDimming._Controls["EdPx"] := edPx
         ZoneDimming._Controls["UdPx"] := udPx
         edPx.OnEvent("Change", (*) => ZoneDimming._OnRowEdit())
 
-        lblFe := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 260, rowY + 3), "Feather")
+        lblFe := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 276, rowY + 3), "Feather")
         ZoneDimming._Controls["LblFe"] := lblFe
-        edFe := guiObj.AddEdit(Format("x{} y{} w50", x + 308, rowY), "0")
+        edFe := guiObj.AddEdit(Format("x{} y{} w52", x + 324, rowY), "0")
         udFe := guiObj.AddUpDown("+0x80 Range-200-200", 0)
         ZoneDimming._Controls["EdFe"] := edFe
         ZoneDimming._Controls["UdFe"] := udFe
         edFe.OnEvent("Change", (*) => ZoneDimming._OnRowEdit())
 
-        btnSet := guiObj.AddButton(Format("x{} y{} w38 h23", x + 364, rowY - 1), "Set")
+        btnSet := guiObj.AddButton(Format("x{} y{} w44 h23", x + 384, rowY - 1), "Set")
         btnSet.OnEvent("Click", (*) => ZoneDimming._OnAddOrUpdateOverride())
         ZoneDimming._Controls["BtnSet"] := btnSet
 
-        btnDel := guiObj.AddButton(Format("x{} y{} w40 h23", x + 406, rowY - 1), "Del")
+        btnDel := guiObj.AddButton(Format("x{} y{} w44 h23", x + 432, rowY - 1), "Del")
         btnDel.OnEvent("Click", (*) => ZoneDimming._OnRemoveOverride())
         ZoneDimming._Controls["BtnDel"] := btnDel
 
-               row2Y := rowY + 28
-        lblSL := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 14, row2Y + 3), "Left")
+        row2Y := rowY + 28
+        lblSL := guiObj.AddText(Format("x{} y{} w52 +0x100", x + 14, row2Y + 3), "Left")
         ZoneDimming._Controls["LblSL"] := lblSL
-        edSL := guiObj.AddEdit(Format("x{} y{} w60", x + 60, row2Y), "0")
+        edSL := guiObj.AddEdit(Format("x{} y{} w60", x + 68, row2Y), "0")
         udSL := guiObj.AddUpDown("Range-1000-1000", 0)
         ZoneDimming._Controls["UdSL"] := udSL
         ZoneDimming._Controls["EdSL"] := edSL
         edSL.OnEvent("Change", (*) => ZoneDimming._OnSideEdit())
         edSL.OnEvent("LoseFocus", (*) => ZoneDimming._OnSideBlur())
-                lblSR := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 134, row2Y + 3), "Right")
+        lblSR := guiObj.AddText(Format("x{} y{} w46 +0x100", x + 140, row2Y + 3), "Right")
         ZoneDimming._Controls["LblSR"] := lblSR
-        edSR := guiObj.AddEdit(Format("x{} y{} w60", x + 182, row2Y), "0")
+        edSR := guiObj.AddEdit(Format("x{} y{} w60", x + 188, row2Y), "0")
         udSR := guiObj.AddUpDown("Range-1000-1000", 0)
         ZoneDimming._Controls["UdSR"] := udSR
         ZoneDimming._Controls["EdSR"] := edSR
         edSR.OnEvent("Change", (*) => ZoneDimming._OnSideEdit())
         edSR.OnEvent("LoseFocus", (*) => ZoneDimming._OnSideBlur())
-                lblSH := guiObj.AddText(Format("x{} y{} w{} +0x100", x + 254, row2Y + 3, Max(60, w - 268)), "px (0 = detected, +/- to adjust)")
+        lblSH := guiObj.AddText(Format("x{} y{} w{} +0x100", x + 258, row2Y + 3, Max(60, w - 272)), "px (0 = detected, +/- to adjust)")
         ZoneDimming._Controls["LblSH"] := lblSH
 
-        lv := guiObj.AddListView(Format("x{} y{} w{} h{} -Multi -HScroll Grid", x + 14, rowY + 58, w - 28, lvH), ["Browser", "Height (px)", "Feather (px)", "Left (px)", "Right (px)"])
+        lv := guiObj.AddListView(Format("x{} y{} w{} h{} -Multi -HScroll Grid", x + 14, row2Y + 30, w - 28, lvH), ["Browser", "Height (px)", "Feather (px)", "Left (px)", "Right (px)"])
         ZoneDimming._FitCols(lv)
         ZoneDimming._HookTable()
         lv.OnEvent("Click", (ctrl, row) => ZoneDimming._OnListRowSelect(ctrl, row))
@@ -696,7 +699,8 @@ static ApplyTheme() {
     static _FitCols(lv) {
         rc := Buffer(16, 0)
         DllCall("GetClientRect", "Ptr", lv.Hwnd, "Ptr", rc)
-        usable := NumGet(rc, 8, "Int") - DllCall("GetSystemMetrics", "Int", 2, "Int") - 2
+        dpiScale := A_ScreenDPI / 96
+        usable := Floor((NumGet(rc, 8, "Int") - DllCall("GetSystemMetrics", "Int", 2, "Int")) / dpiScale) - 4
         if (usable < 120) {
             usable := 120
         }
@@ -710,6 +714,27 @@ static ApplyTheme() {
         lv.ModifyCol(4, w4)
         lv.ModifyCol(5, Max(20, usable - w1 - w2 - w3 - w4))
         try DllCall("user32\ShowScrollBar", "Ptr", lv.Hwnd, "Int", 0, "Int", 0)    ; SB_HORZ off
+    }
+
+    static OnResize(newW, newTabH) {
+        c := ZoneDimming._Controls
+        if (!IsObject(c) || !c.Has("Group") || !c.Has("ListView") || !ZoneDimming.HasOwnProp("_Layout") || !IsObject(ZoneDimming._Layout)) {
+            return
+        }
+        lay := ZoneDimming._Layout
+        x := lay.x
+        y := lay.y
+        tabY := lay.tabY
+        boxH := Max(250, (tabY + newTabH - 12) - y)
+        lvH := Max(80, boxH - 170)
+        boxH := 170 + lvH
+        try c["Group"].Move(x, y, newW, boxH)
+        try c["SideDim"].Move(, , newW - 28)
+        try c["MonitorAware"].Move(, , Max(120, newW - 334))
+        try c["DdlMon"].Move(, , Max(120, newW - 254))
+        try c["LblSH"].Move(, , Max(60, newW - 272))
+        try c["ListView"].Move(, , newW - 28, lvH)
+        try ZoneDimming._FitCols(c["ListView"])
     }
 
     static _Scale(rgb, k) {

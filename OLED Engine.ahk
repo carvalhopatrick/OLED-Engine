@@ -4457,7 +4457,7 @@ OpenSettingsGui(initialTab := 0) {
 
         tabH := 680
 
-       g := Gui("+DPIScale -MaximizeBox -MinimizeBox" ((UI_Smooth_Paint && !ThemeBackdropActive) ? " +E0x02000000" : ""), "OLED Engine")
+        g := Gui("+DPIScale +Resize" ((UI_Smooth_Paint && !ThemeBackdropActive) ? " +E0x02000000" : ""), "OLED Engine")
         ApplyGuiTheme(g, UI_Dark_Mode)
         DebugLogEvent("Settings build A: window created and themed", "DEBUG")
         g.MarginX := 16
@@ -5894,6 +5894,30 @@ OpenSettingsGui(initialTab := 0) {
         btnQuit.OnEvent("Click", CloseSettingsGuiFaded)
         g.OnEvent("Close", CloseSettingsGuiFaded)
         g.OnEvent("Escape", CloseSettingsGuiFaded)
+
+        minGuiW := exactTabW + 32
+        minGuiH := buttonsY + 30 + 14
+        g.Opt("+MinSize" minGuiW "x" minGuiH)
+        OnSettingsGuiSize(gObj, minMax, w, h) {
+            if (minMax = -1 || w <= 0 || h <= 0) {
+                return
+            }
+            newTabW := Max(exactTabW, w - 32)
+            newTabH := Max(tabH, h - 90)
+            tabs.Move(16, 14, newTabW, newTabH)
+            newBannerY := 14 + newTabH + 6
+            newButtonsY := newBannerY + 26
+            hintBar.Move(16, newBannerY, newTabW)
+            txtGuiVer.Move(16, newButtonsY + 7)
+            btnResetTab.Move(84, newButtonsY)
+            newBtnStartX := 16 + newTabW - 306
+            btnApply.Move(newBtnStartX, newButtonsY)
+            btnSave.Move(newBtnStartX + 104, newButtonsY)
+            btnQuit.Move(newBtnStartX + 220, newButtonsY)
+            ResizeBrowserTab(newTabW, newTabH)
+            try DllCall("RedrawWindow", "Ptr", gObj.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)
+        }
+        g.OnEvent("Size", OnSettingsGuiSize)
 
         SettingsGui := g
         DebugLogEvent("Settings build B: all controls built, about to show", "DEBUG")
@@ -9328,46 +9352,48 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     StyleControlTheme(chkOn, dark)
     chkOn.SetFont("s9.5 bold " (dark ? "cFFFFFF" : "c000000"), "Segoe UI")
 
-    AddSectionBox(g, lay.bx, 72, lay.bw, 96, "Idle Delay && Size", dark)
-    tDelay := g.AddText("x" lay.ix " y99 w" lay.lblW " +0x100", "Dim after (s)")
-    edtDelay := g.AddEdit("x" lay.e1 " y96 w" lay.edW " Number Limit4")
+    boxIdle := AddSectionBox(g, lay.bx, 72, lay.bw, 80, "Idle Delay && Size", dark)
+    tDelay := g.AddText("x" lay.ix " y96 w" lay.lblW " +0x100", "Dim after (s)")
+    edtDelay := g.AddEdit("x" lay.e1 " y93 w" lay.edW " Number Limit4")
     udDelay := g.AddUpDown("+0x80 Range1-3600", Browser_Dim_Delay_Sec)
-    chkVid := g.AddCheckbox("x" lay.ix " y132 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
+    chkVid := g.AddCheckbox("x" lay.ix " y124 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
 
-    AddSectionBox(g, lay.bx, 176, lay.bw, 166, "Dim Level && Fade  (0% = Disabled)", dark)
-    tLvl := g.AddText("x" lay.ix " y202 w" lay.dLblW " +0x100", "Dim Level")
-    sld := g.AddSlider("x" lay.dSldX " y200 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
-    txtPct := g.AddText("x" lay.dPctX " y202 w44 +0x100", Browser_Dim_Percent "%")
-    chkBlk := g.AddCheckbox("x" lay.dChkX " y201 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
+    boxDim := AddSectionBox(g, lay.bx, 158, lay.bw, 144, "Dim Level && Fade  (0% = Disabled)", dark)
+    tLvl := g.AddText("x" lay.ix " y180 w" lay.dLblW " +0x100", "Dim Level")
+    sld := g.AddSlider("x" lay.dSldX " y178 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
+    txtPct := g.AddText("x" lay.dPctX " y180 w44 +0x100", Browser_Dim_Percent "%")
+    chkBlk := g.AddCheckbox("x" lay.dChkX " y179 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
 
-    tFade := g.AddText("x" lay.ix " y234 w" lay.dLblW " +0x100", "Fade Speed")
-    sldFade := g.AddSlider("x" lay.dSldX " y232 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
-    txtFade := g.AddText("x" lay.dPctX " y234 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
+    tFade := g.AddText("x" lay.ix " y210 w" lay.dLblW " +0x100", "Fade Speed")
+    sldFade := g.AddSlider("x" lay.dSldX " y208 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
+    txtFade := g.AddText("x" lay.dPctX " y210 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
 
-    div := g.AddText("x" lay.ix " y266 w" lay.iw " h2 0x10")
-    btnTest := g.AddButton("x" lay.ix " y276 w132 h26", "Test Dim (3s)")
-    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y276 w" lay.rstW " h26", "Reset Defaults")
-    txtStat := g.AddText("x" lay.ix " y312 w" lay.iw " h20 +0x100", "")
+    div := g.AddText("x" lay.ix " y240 w" lay.iw " h2 0x10")
+    btnTest := g.AddButton("x" lay.ix " y248 w132 h26", "Test Dim (3s)")
+    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y248 w" lay.rstW " h26", "Reset Defaults")
+    txtStat := g.AddText("x" lay.ix " y278 w" lay.iw " h18 +0x100", "")
 
     for c in [tDelay, edtDelay, udDelay, chkVid, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
         StyleControlTheme(c, dark)
     }
     StyleControlTheme(txtStat, dark, true)
 
-boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
-    helpY := 366
+    boxHelp := AddSectionBox(g, lay.bx, 308, lay.bw, 62, "How It Works", dark)
+    helpY := 328
+    helpLines := []
     for line in ["• Covers only tabs, address bar, and bookmarks; wakes on hover, menus, or address-bar shortcuts."
         , "• Hidden in fullscreen. Fallback height applies to Firefox; add missing .exe names on General."] {
         t := g.AddText("x" lay.ix " y" helpY " w" lay.iw " +0x100", line)
         StyleControlTheme(t, dark, true)
+        helpLines.Push(t)
         t.GetPos(, , , &lineH)
         helpY += lineH + 3
     }
-    boxHelp.Move(, , , helpY - 346 + 4)
+    boxHelp.Move(, , , helpY - 308 + 4)
     ; the Fallback height box and the "Force fallback height" switch (logic lives in Zone Dimming) are drawn in the top box
-    ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 10, lay.bw
-        , { lx: lay.c2x, ly: 99, lw: lay.lblW, ex: lay.e2, ey: 96, ew: lay.edW
-        , mx: lay.c2x + 14, my: 132, mw: lay.ir - (lay.c2x + 14) })
+    ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 8, lay.bw
+        , { lx: lay.c2x, ly: 96, lw: lay.lblW, ex: lay.e2, ey: 93, ew: lay.edW
+        , mx: lay.c2x + 14, my: 124, mw: lay.ir - (lay.c2x + 14) })
 
     RegisterTip(chkOn, "Master switch for the browser toolbar dimmer. Click Apply or Save & Close to use your changes.")
     RegisterTip(edtDelay, "Seconds the toolbar must be unused before it dims.")
@@ -9449,7 +9475,40 @@ boxHelp := AddSectionBox(g, lay.bx, 346, lay.bw, 62, "How It Works", dark)
     btnReset.OnEvent("Click", OnBrReset)
     SetControlsEnabled(autoCtrls, !!Browser_Dim_Enabled)
 
-    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, chkVid: chkVid }
+    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, chkVid: chkVid
+        , boxIdle: boxIdle, boxDim: boxDim, boxHelp: boxHelp, helpLines: helpLines
+        , txtPct: txtPct, chkBlk: chkBlk, txtFade: txtFade, div: div, btnReset: btnReset, txtStat: txtStat }
+}
+
+ResizeBrowserTab(newTabW, newTabH) {
+    global BrowserUi, SettingsLayout
+    if !IsObject(BrowserUi) {
+        return
+    }
+    lay := SettingsLayout
+    newBw := Max(496, newTabW - 24)
+    newIw := newBw - 28
+    newIr := lay.ix + newIw
+    newChkX := newIr - lay.dChkW
+    newPctX := newChkX - 50
+    newSldW := Max(80, newPctX - 6 - lay.dSldX)
+
+    try BrowserUi.chkOn.Move(, , newBw - 8)
+    try BrowserUi.boxIdle.Move(, , newBw)
+    try BrowserUi.boxDim.Move(, , newBw)
+    try BrowserUi.boxHelp.Move(, , newBw)
+    try BrowserUi.sld.Move(, , newSldW)
+    try BrowserUi.txtPct.Move(newPctX)
+    try BrowserUi.chkBlk.Move(newChkX)
+    try BrowserUi.sldFade.Move(, , newSldW)
+    try BrowserUi.txtFade.Move(newPctX, , newIr - newPctX)
+    try BrowserUi.div.Move(, , newIw)
+    try BrowserUi.btnReset.Move(newIr - lay.rstW)
+    try BrowserUi.txtStat.Move(, , newIw)
+    for t in BrowserUi.helpLines {
+        try t.Move(, , newIw)
+    }
+    try ZoneDimming.OnResize(newBw, newTabH)
 }
 
 ; Called by Apply / Save & Close (the presets file is saved right after by CommitSettingsFromGui)
