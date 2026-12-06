@@ -804,7 +804,7 @@ BrowserIsAddressBarFocused(e) {
 ; The only timer of this feature: finds windows, handles hover / keys / focus / open menus, fades and positions overlays
 BrowserChromeTick() {
     global BrowserOverlays, BrowserScanTick, BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewFadeMs
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms, Browser_Dim_UseUIA
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_Fade_Ms, Browser_Dim_UseUIA
     global isSessionLocked, isAutomationPaused
     static lastTick := 0
     now := A_TickCount
@@ -951,6 +951,9 @@ BrowserChromeTick() {
                     want := !blocked && !awake && (now - e.last) >= delayMs
                     if (want && Browser_Dim_VideoOnly) {
                         want := IsObject(videoMons) && videoMons.Has(e.mon)
+                    }
+                    if (want && Browser_Dim_MaximizedOnly) {
+                        want := !!DllCall("IsZoomed", "Ptr", hwnd, "Int")
                     }
                 }
                 target := want ? full : 0

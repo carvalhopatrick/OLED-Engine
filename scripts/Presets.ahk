@@ -404,7 +404,7 @@ PresetToIniText(p) {
 
 PresetsToIniText(list, withExtras := true) {
     global Taskbar_AutoHide_Enabled, LongIdle_Off_Enabled, LongIdle_Off_Min, LongIdle_Off_Monitors, Run_As_Admin
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_FallbackH
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_FallbackH
     out := ""
     if withExtras {
         out .= "[Extras]`n"
@@ -417,6 +417,7 @@ PresetsToIniText(list, withExtras := true) {
         out .= "BrowserDimPct=" Browser_Dim_Percent "`n"
         out .= "BrowserDimDelay=" Browser_Dim_Delay_Sec "`n"
         out .= "BrowserDimVideoOnly=" (Browser_Dim_VideoOnly ? 1 : 0) "`n"
+        out .= "BrowserDimMaxOnly=" (Browser_Dim_MaximizedOnly ? 1 : 0) "`n"
         out .= "BrowserDimFallbackH=" Browser_Dim_FallbackH "`n"
     }
     for p in list {
@@ -427,7 +428,7 @@ PresetsToIniText(list, withExtras := true) {
 
 LoadPresetsFromIni() {
     global Presets, PresetsIniPath, Taskbar_AutoHide_Enabled, LongIdle_Off_Enabled, LongIdle_Off_Min, LongIdle_Off_Monitors, Run_As_Admin
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_FallbackH
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_FallbackH
     Presets := []
     ; Main file first; if it is unreadable or damaged, fall back to the backup of the previous save
     for srcPath in [PresetsIniPath, PresetsIniPath ".bak"] {
@@ -474,6 +475,9 @@ LoadPresetsFromIni() {
         }
         if extras.Has("BrowserDimVideoOnly") {
             Browser_Dim_VideoOnly := (extras["BrowserDimVideoOnly"] = "1")
+        }
+        if extras.Has("BrowserDimMaxOnly") {
+            Browser_Dim_MaximizedOnly := (extras["BrowserDimMaxOnly"] = "1")
         }
         if extras.Has("BrowserDimFallbackH") {
             Browser_Dim_FallbackH := Max(20, PresetInt(extras["BrowserDimFallbackH"], 400))

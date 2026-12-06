@@ -332,6 +332,7 @@ Browser_Dim_Enabled           := false
 Browser_Dim_Percent           := 100        ; 0-100 (100 = pure black)
 Browser_Dim_Delay_Sec         := 4
 Browser_Dim_VideoOnly         := false
+Browser_Dim_MaximizedOnly     := false
 Browser_Dim_FallbackH         := 90         ; no longer used: the fallback height box is built and saved by Zone Dimming (shown on the top row of the Browser tab)
 BrowserOverlays               := Map()
 BrowserPreviewUntil           := 0
@@ -9337,7 +9338,7 @@ FormatBrowserFade(ms) {
 }
 ; GUI -> logic: Browser tab. Logic: BrowserDimmer.ahk, scripts\Zone Dimming.ahk
 BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_Fade_Ms
     global BrowserUi, SettingsLayout, SettingsTabsCtrl
     if !IsObject(tabs) {
         tabs := SettingsTabsCtrl
@@ -9352,34 +9353,35 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     StyleControlTheme(chkOn, dark)
     chkOn.SetFont("s9.5 bold " (dark ? "cFFFFFF" : "c000000"), "Segoe UI")
 
-    boxIdle := AddSectionBox(g, lay.bx, 72, lay.bw, 80, "Idle Delay && Size", dark)
+    boxIdle := AddSectionBox(g, lay.bx, 72, lay.bw, 102, "Idle Delay && Size", dark)
     tDelay := g.AddText("x" lay.ix " y96 w" lay.lblW " +0x100", "Dim after (s)")
     edtDelay := g.AddEdit("x" lay.e1 " y93 w" lay.edW " Number Limit4")
     udDelay := g.AddUpDown("+0x80 Range1-3600", Browser_Dim_Delay_Sec)
     chkVid := g.AddCheckbox("x" lay.ix " y124 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
+    chkMaxOnly := g.AddCheckbox("x" lay.ix " y146 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_MaximizedOnly, "Only when the browser window is maximized")
 
-    boxDim := AddSectionBox(g, lay.bx, 158, lay.bw, 144, "Dim Level && Fade  (0% = Disabled)", dark)
-    tLvl := g.AddText("x" lay.ix " y180 w" lay.dLblW " +0x100", "Dim Level")
-    sld := g.AddSlider("x" lay.dSldX " y178 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
-    txtPct := g.AddText("x" lay.dPctX " y180 w44 +0x100", Browser_Dim_Percent "%")
-    chkBlk := g.AddCheckbox("x" lay.dChkX " y179 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
+    boxDim := AddSectionBox(g, lay.bx, 180, lay.bw, 144, "Dim Level && Fade  (0% = Disabled)", dark)
+    tLvl := g.AddText("x" lay.ix " y202 w" lay.dLblW " +0x100", "Dim Level")
+    sld := g.AddSlider("x" lay.dSldX " y200 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
+    txtPct := g.AddText("x" lay.dPctX " y202 w44 +0x100", Browser_Dim_Percent "%")
+    chkBlk := g.AddCheckbox("x" lay.dChkX " y201 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
 
-    tFade := g.AddText("x" lay.ix " y210 w" lay.dLblW " +0x100", "Fade Speed")
-    sldFade := g.AddSlider("x" lay.dSldX " y208 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
-    txtFade := g.AddText("x" lay.dPctX " y210 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
+    tFade := g.AddText("x" lay.ix " y232 w" lay.dLblW " +0x100", "Fade Speed")
+    sldFade := g.AddSlider("x" lay.dSldX " y230 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
+    txtFade := g.AddText("x" lay.dPctX " y232 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
 
-    div := g.AddText("x" lay.ix " y240 w" lay.iw " h2 0x10")
-    btnTest := g.AddButton("x" lay.ix " y248 w132 h26", "Test Dim (3s)")
-    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y248 w" lay.rstW " h26", "Reset Defaults")
-    txtStat := g.AddText("x" lay.ix " y278 w" lay.iw " h18 +0x100", "")
+    div := g.AddText("x" lay.ix " y262 w" lay.iw " h2 0x10")
+    btnTest := g.AddButton("x" lay.ix " y270 w132 h26", "Test Dim (3s)")
+    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y270 w" lay.rstW " h26", "Reset Defaults")
+    txtStat := g.AddText("x" lay.ix " y300 w" lay.iw " h18 +0x100", "")
 
-    for c in [tDelay, edtDelay, udDelay, chkVid, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
+    for c in [tDelay, edtDelay, udDelay, chkVid, chkMaxOnly, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
         StyleControlTheme(c, dark)
     }
     StyleControlTheme(txtStat, dark, true)
 
-    boxHelp := AddSectionBox(g, lay.bx, 308, lay.bw, 62, "How It Works", dark)
-    helpY := 328
+    boxHelp := AddSectionBox(g, lay.bx, 330, lay.bw, 62, "How It Works", dark)
+    helpY := 350
     helpLines := []
     for line in ["• Covers only tabs, address bar, and bookmarks; wakes on hover, menus, or address-bar shortcuts."
         , "• Hidden in fullscreen. Fallback height applies to Firefox; add missing .exe names on General."] {
@@ -9389,7 +9391,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
         t.GetPos(, , , &lineH)
         helpY += lineH + 3
     }
-    boxHelp.Move(, , , helpY - 308 + 4)
+    boxHelp.Move(, , , helpY - 330 + 4)
     ; the Fallback height box and the "Force fallback height" switch (logic lives in Zone Dimming) are drawn in the top box
     ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 8, lay.bw
         , { lx: lay.c2x, ly: 96, lw: lay.lblW, ex: lay.e2, ey: 93, ew: lay.edW
@@ -9398,13 +9400,14 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     RegisterTip(chkOn, "Master switch for the browser toolbar dimmer. Click Apply or Save & Close to use your changes.")
     RegisterTip(edtDelay, "Seconds the toolbar must be unused before it dims.")
     RegisterTip(chkVid, "On: the toolbar only dims while a video plays on the same monitor.")
+    RegisterTip(chkMaxOnly, "On: only maximized browser windows are dimmed (floating/non-maximized windows stay untouched; F11 fullscreen stays skipped).")
     RegisterTip(sld, "How dark the strip gets. 100% is pure black (#000000).")
     RegisterTip(chkBlk, "Sets the Dim Level to 100% pure black.")
     RegisterTip(sldFade, "Fade-in and fade-out duration in milliseconds (0 = instant).")
     RegisterTip(btnTest, "Dims the toolbar of every visible browser window for 3 seconds using the values shown here, even before you click Apply.")
     RegisterTip(btnReset, "Restores the default delay, dim level and fade speed. Click Apply to keep them.")
 
-    autoCtrls := [tDelay, edtDelay, udDelay, chkVid]
+    autoCtrls := [tDelay, edtDelay, udDelay, chkVid, chkMaxOnly]
 
     OnBrToggle(*) {
         SetControlsEnabled(autoCtrls, !!chkOn.Value)
@@ -9435,6 +9438,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     OnBrReset(*) {
         udDelay.Value := 4
         chkVid.Value := 0
+        chkMaxOnly.Value := 0
         sld.Value := 100
         txtPct.Text := "100%"
         chkBlk.Value := 1
@@ -9467,6 +9471,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
 
     chkOn.OnEvent("Click", OnBrToggle)
     chkVid.OnEvent("Click", MarkSettingsDirty)
+    chkMaxOnly.OnEvent("Click", MarkSettingsDirty)
     edtDelay.OnEvent("Change", MarkSettingsDirty)
     sld.OnEvent("Change", OnBrSlider)
     sldFade.OnEvent("Change", OnBrFade)
@@ -9475,7 +9480,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     btnReset.OnEvent("Click", OnBrReset)
     SetControlsEnabled(autoCtrls, !!Browser_Dim_Enabled)
 
-    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, chkVid: chkVid
+    BrowserUi := { chkOn: chkOn, sld: sld, sldFade: sldFade, edtDelay: edtDelay, chkVid: chkVid, chkMaxOnly: chkMaxOnly
         , boxIdle: boxIdle, boxDim: boxDim, boxHelp: boxHelp, helpLines: helpLines
         , txtPct: txtPct, chkBlk: chkBlk, txtFade: txtFade, div: div, btnReset: btnReset, txtStat: txtStat }
 }
@@ -9514,7 +9519,7 @@ ResizeBrowserTab(newTabW, newTabH) {
 ; Called by Apply / Save & Close (the presets file is saved right after by CommitSettingsFromGui)
 CommitBrowserTab() {
     global BrowserUi
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_Fade_Ms
     if !IsObject(BrowserUi) {
         return
     }
@@ -9522,6 +9527,7 @@ CommitBrowserTab() {
     Browser_Dim_Percent := BrowserUi.sld.Value
     Browser_Dim_Fade_Ms := BrowserUi.sldFade.Value
     Browser_Dim_VideoOnly := !!BrowserUi.chkVid.Value
+    Browser_Dim_MaximizedOnly := !!BrowserUi.chkMaxOnly.Value
     Browser_Dim_Delay_Sec := BrowserNum(BrowserUi.edtDelay.Value, Browser_Dim_Delay_Sec, 1, 3600)
     ; Show what was really stored (blank or out-of-range input gets corrected)
     if (BrowserUi.edtDelay.Value != String(Browser_Dim_Delay_Sec)) {
