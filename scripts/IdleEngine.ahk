@@ -96,7 +96,7 @@ CheckIdleActivity() {
     global lastMouseX, lastMouseY, lastGamepadPackets, lastWheelTick
     static seenWheelTick := 0
     global Primary_Auto_Enabled, Comp_Game_Auto_SDR_Enabled, Extra_Auto_Enabled, Extra_Comp_Game_Auto_SDR, Desktop_Hide_Enabled, Desktop_Idle_Sec
-    global switchedToSdrForCompGame, lastDebugStateSig
+    global switchedToSdrForCompGame, lastDebugStateSig, Debug_Log_Enabled
     static wasCompGameRunning := false
     global lastCursorInputTick, lastPrimaryRealInputTick, primaryAutoDimTick, lastDisplayChangeTick
     global lastCursorMoveTick, cursorAnchorX, cursorAnchorY
@@ -211,7 +211,7 @@ curTimeIdle := A_TimeIdlePhysical
     displaySettling := (now - lastDisplayChangeTick) < DISPLAY_SETTLE_MS
     spuriousMove    := mouseMoved && !inputHappened && displaySettling
     activity        := inputHappened || (mouseMoved && !spuriousMove)
-    if activity {
+    if (activity && Debug_Log_Enabled) {
         DebugLogEvent("RESET primary timer: input=" inputHappened " physIdle=" A_TimeIdlePhysical " (prev=" prevTimeIdle ") click=" mouseClicked " move=" (mouseMoved && !spuriousMove) " pos=" curX "," curY " (was " lastMouseX "," lastMouseY ")")
     }
 
