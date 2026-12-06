@@ -384,8 +384,21 @@ class SelfTest {
         bad := ""
         seen := Map()
         total := 0
-        if (RegisteredUtilityHotkeys.Length < 3) {
-            bad .= "only " RegisteredUtilityHotkeys.Length " of 3 utility hotkeys registered; "
+        for key in ["CursorRestore", "Diagnostics", "DevReload", "OpenSettings"] {
+            hk := NormalizeUtilityHotkey(Trim(GetUtilityHotkeyVar(key)))
+            if (hk = "") {
+                continue
+            }
+            found := false
+            for it in RegisteredUtilityHotkeys {
+                if (it.HasProp("key") && it.key = key && it.hk = hk && it.ok) {
+                    found := true
+                    break
+                }
+            }
+            if !found {
+                bad .= "Utility hotkey " key " ('" hk "') is not registered; "
+            }
         }
         for it in RegisteredUtilityHotkeys {
             total += 1

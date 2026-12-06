@@ -292,12 +292,12 @@ Mon2_Hotkey                   := "PgUp"        ; [AHK Hotkey] Toggle Dim / Black
 Mon3_Hotkey                   := ""        ; [AHK Hotkey] Toggle Dim / Blackout on Monitor 3
 Mon4_Hotkey                   := ""        ; [AHK Hotkey] Toggle Dim / Blackout on Monitor 4
 Mon5_Hotkey                   := ""        ; [AHK Hotkey] Toggle Dim / Blackout on Monitor 5
-Util_CursorRestore_Hotkey     := ""        ; [AHK Hotkey] Custom Restore Cursor shortcut (blank = Left Ctrl+Left Alt+C)
-Util_Diagnostics_Hotkey       := ""        ; [AHK Hotkey] Custom Diagnostic Report shortcut (blank = Left Ctrl+Left Alt+H)
-Util_DevReload_Hotkey         := ""        ; [AHK Hotkey] Custom Reload Script shortcut (blank = Left Ctrl+Left Alt+R)
+Util_CursorRestore_Hotkey     := "^!c"     ; [AHK Hotkey] Restore Cursor shortcut (blank = off)
+Util_Diagnostics_Hotkey       := "^!h"     ; [AHK Hotkey] Diagnostic Report shortcut (blank = off)
+Util_DevReload_Hotkey         := "^!r"     ; [AHK Hotkey] Reload Script shortcut (blank = off)
 Util_Peek_Hotkey              := ""        ; [AHK Hotkey] Peek: HOLD to undim every screen, release to dim again at once (blank = off)
 Util_ToggleAll_Hotkey         := ""        ; [AHK Hotkey] Toggle Dim / Blackout on ALL monitors with one key (blank = off)
-Util_OpenSettings_Hotkey      := ""        ; [AHK Hotkey] Custom Open Settings shortcut (blank = Left Ctrl+Left Alt+S). Works while the tray icon is hidden
+Util_OpenSettings_Hotkey      := "^!s"     ; [AHK Hotkey] Open Settings shortcut (blank = off). Works while the tray icon is hidden
 UtilityHkCtrls                := Map()
 
 ; ==============================================================================
@@ -1294,8 +1294,30 @@ AddUtilityHkCtrl(key, ctrl) {
 ResetUtilityHotkeyControls() {
     global UtilityHkCtrls
     for key, ctrl in UtilityHkCtrls {
-        try ctrl.Value := ""
+        try ctrl.Value := GetDefaultUtilityHotkey(key)
     }
+}
+
+; Disables and unchecks "Hide tray icon" when no Open Settings hotkey is set so the user cannot lock themselves out.
+SyncHideTrayCheckbox(chkHideTray) {
+    global UtilityHkCtrls
+    if !IsObject(chkHideTray) {
+        return
+    }
+    openHk := ""
+    if UtilityHkCtrls.Has("OpenSettings") {
+        try openHk := Trim(UtilityHkCtrls["OpenSettings"].Value)
+        catch
+            openHk := Trim(GetUtilityHotkeyVar("OpenSettings"))
+    } else {
+        openHk := Trim(GetUtilityHotkeyVar("OpenSettings"))
+    }
+    hasOpenHk := (openHk != "")
+    chkHideTray.Enabled := hasOpenHk
+    if !hasOpenHk {
+        chkHideTray.Value := 0
+    }
+    try DllCall("InvalidateRect", "Ptr", chkHideTray.Hwnd, "Ptr", 0, "Int", 1)
 }
 
 CommitUtilityHotkeys() {
@@ -5120,7 +5142,7 @@ OpenSettingsGui(initialTab := 0) {
 
         chkHideTray := g.AddCheckbox("x" (lay.ix + stW1 + stW2 + stW3) " y136 w" stW4 " Checked" Hide_Tray_Icon, "Hide tray icon")
         StyleControlTheme(chkHideTray, UI_Dark_Mode)
-        RegisterTip(chkHideTray, "Hides the OLED Engine tray icon. Open Settings with the Open Settings hotkey (Hotkeys tab, default Left Ctrl+Left Alt+S). The icon is only hidden while that hotkey is registered.")
+        RegisterTip(chkHideTray, "Hides the OLED Engine tray icon. Requires an Open Settings hotkey (Hotkeys tab, default Left Ctrl+Left Alt+S) so you can still open Settings.")
         chkHideTray.OnEvent("Click", MarkSettingsDirty)
 
         AddSectionBox(g, lay.bx, 174, lay.bw, 144, "Tray Menu Items", UI_Dark_Mode)
@@ -5454,7 +5476,7 @@ OpenSettingsGui(initialTab := 0) {
             hkY += 70
         }
 
-        ; --- Utility hotkeys: empty = predefined default ---
+        ; --- Utility hotkeys: empty = off ---
         UtilityHkCtrls.Clear()
         boxUtil := AddSectionBox(g, lay.bx, hkY, lay.bw, 28 + 6 * 34 + 40, "Utility Hotkeys", UI_Dark_Mode)
         utilY := hkY + 28
@@ -5474,15 +5496,21 @@ OpenSettingsGui(initialTab := 0) {
                 ? "Hold this key to undim every screen. When you let go, the screens dim again at once (no waiting for the idle timer). Leave empty to turn Peek off."
                 : (utilItem[1] = "ToggleAll")
                 ? "One key that toggles Dim / Blackout on every monitor at once, each with its own Dim Level. If any monitor is dimmed, it wakes them. Leave empty to turn it off."
-                : "Custom shortcut for " utilItem[2] ". Leave empty to use the default (" utilItem[3] ")."
+                : "Shortcut for " utilItem[2] " (default: " utilItem[3] "). Leave empty to disable."
             RegisterTip(lblU, tipU)
             RegisterTip(hkU, tipU)
-            hkU.OnEvent("Change", MarkSettingsDirty)
-            btnU.OnEvent("Click", MakeClearHotkeyCallback(hkU))
+            if (utilItem[1] = "OpenSettings") {
+                hkU.OnEvent("Change", (*) => (MarkSettingsDirty(), SyncHideTrayCheckbox(chkHideTray)))
+                btnU.OnEvent("Click", MakeClearHotkeyCallback(hkU, (*) => SyncHideTrayCheckbox(chkHideTray)))
+            } else {
+                hkU.OnEvent("Change", MarkSettingsDirty)
+                btnU.OnEvent("Click", MakeClearHotkeyCallback(hkU))
+            }
             AddUtilityHkCtrl(utilItem[1], hkU)
             utilY += 34
         }
-        txtUtilHint := g.AddText("x42 y" (utilY + 2) " w" lay.iw " +0x100", "Empty = default (Left Ctrl + Left Alt + S / C / H / R). Peek and Toggle All Monitors have no default: empty = off. Right Alt / AltGr is never used.")
+        SyncHideTrayCheckbox(chkHideTray)
+        txtUtilHint := g.AddText("x42 y" (utilY + 2) " w" lay.iw " +0x100", "Leave empty to disable any hotkey. Ctrl+Alt utility shortcuts use Left Ctrl + Left Alt only (Right Alt / AltGr is never used).")
         StyleControlTheme(txtUtilHint, UI_Dark_Mode, true)
         hkY += 28 + 6 * 34 + 40 + 8
 
@@ -5491,6 +5519,7 @@ OpenSettingsGui(initialTab := 0) {
         btnResetHk.OnEvent("Click", (*) => (
               ResetHotkeyControlsToDefault(hkControlsMap),
             ResetUtilityHotkeyControls(),
+            SyncHideTrayCheckbox(chkHideTray),
             MarkSettingsDirty()
         ))
 
@@ -6236,10 +6265,11 @@ RefreshExtraHdrSwitchVisuals(swList, isMasterEnabled) {
     }
 }
 
-MakeClearHotkeyCallback(hkCtrl) {
+MakeClearHotkeyCallback(hkCtrl, onAfter := "") {
     return (*) => (
         hkCtrl.Value := "",
-        MarkSettingsDirty()
+        MarkSettingsDirty(),
+        IsObject(onAfter) ? onAfter() : 0
     )
 }
 

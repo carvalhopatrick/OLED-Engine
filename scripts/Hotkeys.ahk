@@ -54,6 +54,16 @@ GetUtilityHotkeyVar(key) {
     return ""
 }
 
+GetDefaultUtilityHotkey(key) {
+    switch key {
+        case "OpenSettings":  return "^!s"
+        case "CursorRestore": return "^!c"
+        case "Diagnostics":   return "^!h"
+        case "DevReload":     return "^!r"
+    }
+    return ""
+}
+
 SetUtilityHotkeyVar(key, hk) {
     global Util_CursorRestore_Hotkey, Util_Diagnostics_Hotkey, Util_DevReload_Hotkey, Util_Peek_Hotkey, Util_ToggleAll_Hotkey, Util_OpenSettings_Hotkey
     hk := Trim(hk)
@@ -221,29 +231,20 @@ RegisterUtilityHotkeys() {
     }
     RegisteredUtilityHotkeys := []
     list := [
-        { key: "CursorRestore", def: "<^<!c", fn: (*) => (SetCursorIdleHidden(false), RestoreSystemCursors()) },
-        { key: "Diagnostics",   def: "<^<!h", fn: (*) => ShowHideDiagnostics() },
-        { key: "DevReload",     def: "<^<!r", fn: (*) => (DebugLogEvent("Dev reload hotkey triggered"), Reload()) },
-        { key: "OpenSettings",  def: "<^<!s", fn: (*) => OpenSettingsGui() }    ; [hide-tray] still works while the tray icon is hidden
+        { key: "CursorRestore", fn: (*) => (SetCursorIdleHidden(false), RestoreSystemCursors()) },
+        { key: "Diagnostics",   fn: (*) => ShowHideDiagnostics() },
+        { key: "DevReload",     fn: (*) => (DebugLogEvent("Dev reload hotkey triggered"), Reload()) },
+        { key: "OpenSettings",  fn: (*) => OpenSettingsGui() }    ; [hide-tray] still works while the tray icon is hidden
     ]
     for item in list {
         hk := NormalizeUtilityHotkey(Trim(GetUtilityHotkeyVar(item.key)))
         if (hk = "") {
-            hk := item.def
+            continue    ; blank = disabled
         }
-        ok := false
         try {
             Hotkey(hk, item.fn, "On")
-            ok := true
+            RegisteredUtilityHotkeys.Push({ hk: hk, fn: item.fn, key: item.key, ok: true })
         }
-        if (!ok) {
-            hk := item.def
-            try {
-                Hotkey(hk, item.fn, "On")
-                ok := true
-            }
-        }
-        RegisteredUtilityHotkeys.Push({ hk: hk, fn: item.fn, key: item.key, ok: ok })
     }
     RegisterPeekHotkey()
     try ApplyHideTrayIcon()    ; [hide-tray] the icon only hides while the Open Settings hotkey is registered
