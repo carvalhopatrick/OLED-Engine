@@ -217,11 +217,13 @@ curTimeIdle := A_TimeIdlePhysical
 
     ; Cursor-hide timer: only a real mouse move (more than 2 px from where it last counted) or a click keeps the cursor on screen.
     ; Typing, controllers, sensor jitter and background programs that poke the idle timer no longer bring it back.
+    realMouseMove := false
     if (hasCursorPos && (Abs(curX - cursorAnchorX) > 6 || Abs(curY - cursorAnchorY) > 6)) {
         cursorAnchorX := curX
         cursorAnchorY := curY
         if !spuriousMove {
             lastCursorMoveTick := now
+            realMouseMove := true
         }
     }
     if mouseClicked {
@@ -269,6 +271,11 @@ ProcessManualExtraWake(now, hasCursorPos, curX, curY, activeExtraMon, mouseClick
     if (desktopClickedNow && areDesktopIconsHidden) {
         lastDesktopIconActiveTick := now
         RestoreDesktopIconsImmediate()
+    } else if (realMouseMove && Desktop_Hide_Enabled && IsDesktopFocused()) {
+        lastDesktopIconActiveTick := now
+        if areDesktopIconsHidden {
+            RestoreDesktopIconsImmediate()
+        }
     }
 
     kbOnly := inputHappened && !mouseMoved && !mouseClicked

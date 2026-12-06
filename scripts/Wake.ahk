@@ -181,6 +181,10 @@ FastWakePoll(resetBaseline := false) {
         ; real mouse movement
         wakeHookInitX := curX
         wakeHookInitY := curY
+        if (areDesktopIconsHidden && !isManualBlackoutOn && IsDesktopFocused()) {
+            lastDesktopIconActiveTick := now
+            RestoreDesktopIconsImmediate()
+        }
         if !onPrimary {
             CursorRevealTick(true)
             ; Secondary monitor: a click always wakes. Plain mouse movement also wakes a MANUALLY dimmed / blacked-out monitor

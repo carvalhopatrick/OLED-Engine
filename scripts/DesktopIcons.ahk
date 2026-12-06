@@ -37,6 +37,17 @@ IsShellForeground(&cls) {
     return (cls = "" || shell.Has(cls))
 }
 
+; True only when the desktop itself is the active foreground window (not an app or taskbar/flyout).
+IsDesktopFocused() {
+    fgHwnd := DllCall("GetForegroundWindow", "Ptr")
+    if !fgHwnd {
+        return false
+    }
+    fgClass := ""
+    try fgClass := WinGetClass("ahk_id " fgHwnd)
+    return (fgClass = "Progman" || fgClass = "WorkerW")
+}
+
 IsDesktopHoldActive(now) {
     static holdSince := 0, loggedStale := false, staleLatched := false
     isEdit := IsEditingFileName()
