@@ -33,6 +33,7 @@ class TaskbarDimming {
 
     ; ---- tuning ---------------------------------------------------------------
     static TICK_MS         := 33     ; fade / hover poll
+    static IDLE_TICK_MS    := 120    ; steady-state poll when not fading or hovering
     static SYNC_MS         := 500    ; how often taskbar windows are re-enumerated
     static HOVER_RELEASE_MS := 350   ; taskbar stays fully visible this long after the mouse leaves
     static FADE_OUT_MS     := 120    ; see-through -> fully visible (mouse arrives)
@@ -410,6 +411,7 @@ class TaskbarDimming {
             }
         }
         full := Round(255 * this.Percent / 100)      ; how much opacity is taken away at most
+        active := false
 
         for hwnd, st in this.States {
             ; --- where is the taskbar, and how much of it is actually on screen? ---
@@ -453,6 +455,7 @@ class TaskbarDimming {
             ; --- target dim amount and fade (st.cur = opacity currently taken away, 0 .. full) ---
             dt := Max(1, now - st.lastTick)
             st.lastTick := now
+            prevCur := st.cur
             if (fullscreen || (slidAway && (!this.AutoHideOn || this.Style = "darken"))) {
                 st.cur := 0                        ; leave a fullscreen window or a hidden bar completely alone
             } else {
@@ -465,6 +468,12 @@ class TaskbarDimming {
                 } else if (st.cur < target) {
                     st.cur := Min(target, st.cur + Max(1, Round(full * dt / this.FADE_IN_MS)))
                 }
+                if (st.cur != target) {
+                    active := true
+                }
+            }
+            if (hovering || shellFocus || st.cur != prevCur) {
+                active := true
             }
 
             if (this.Style = "darken") {
@@ -487,12 +496,18 @@ class TaskbarDimming {
                 st.applied := alpha
             }
         }
-        this.AdaptPeriod(now)
+        this.AdaptPeriod(now, active)
     }
 
-    ; Fast poll (about every 10 ms) only while the Darken style has an auto-hide slide to follow, normal 33 ms otherwise.
-    static AdaptPeriod(now) {
-        want := (this.Style = "darken" && this.AutoHideOn && (now - this.moveTick) < this.FAST_HOLD_MS) ? this.FAST_TICK_MS : this.TICK_MS
+    ; Fast poll (10 ms) while Darken follows an auto-hide slide, 33 ms during fades/hover, 120 ms when steady-state.
+    static AdaptPeriod(now, active := false) {
+        if (this.Style = "darken" && this.AutoHideOn && (now - this.moveTick) < this.FAST_HOLD_MS) {
+            want := this.FAST_TICK_MS
+        } else if (active || (now - this.moveTick) < this.FAST_HOLD_MS) {
+            want := this.TICK_MS
+        } else {
+            want := this.IDLE_TICK_MS
+        }
         if (want != this.curPeriod && this.TimerFn) {
             this.curPeriod := want
             SetTimer(this.TimerFn, want)
