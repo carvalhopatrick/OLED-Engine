@@ -805,7 +805,7 @@ BrowserIsAddressBarFocused(e) {
 BrowserChromeTick() {
     global BrowserOverlays, BrowserScanTick, BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewFadeMs
     global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_MaximizedOnly, Browser_Dim_Fade_Ms, Browser_Dim_UseUIA
-    global isSessionLocked, isAutomationPaused
+    global isSessionLocked, isAutomationPaused, WAKE_FADE_MS
     static lastTick := 0
     now := A_TickCount
     dt := lastTick ? Max(1, Min(250, now - lastTick)) : 33
@@ -861,7 +861,9 @@ BrowserChromeTick() {
         pct := preview ? BrowserPreviewPct : Browser_Dim_Percent
         full := Round(Max(0, Min(100, pct)) * 2.55)
         fadeMs := preview ? (IsSet(BrowserPreviewFadeMs) ? BrowserPreviewFadeMs : 350) : (IsSet(Browser_Dim_Fade_Ms) ? Browser_Dim_Fade_Ms : 350)
+        fadeOutMs := (fadeMs <= 0) ? 0 : Min(fadeMs, IsSet(WAKE_FADE_MS) ? WAKE_FADE_MS : 120)
         step := (fadeMs <= 0) ? 255 : Max(1, Round(255 * dt / fadeMs))
+        stepOut := (fadeOutMs <= 0) ? 255 : Max(1, Round(255 * dt / fadeOutMs))
         anyFast := preview
 
        for hwnd, e in BrowserOverlays {
@@ -878,7 +880,7 @@ BrowserChromeTick() {
                 if blocked {
                     e.typing := false
                     if (e.alpha > 0) {
-                        e.alpha := Max(0, e.alpha - step)
+                        e.alpha := Max(0, e.alpha - stepOut)
                         BrowserChromePlace(e)
                         if (e.alpha > 0) {
                             anyFast := true
@@ -961,7 +963,7 @@ BrowserChromeTick() {
                 if (e.alpha < target) {
                     e.alpha := Min(target, e.alpha + step)
                 } else if (e.alpha > target) {
-                    e.alpha := Max(target, e.alpha - step)
+                    e.alpha := Max(target, e.alpha - stepOut)
                 }
                 if (e.alpha != target || e.alpha != prevAlpha || hoverStrip || hoverSide) {
                     anyFast := true
