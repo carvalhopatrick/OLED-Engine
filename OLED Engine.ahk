@@ -10,6 +10,7 @@ DllCall("SetProcessDPIAware")
 }
 ;@Ahk2Exe-SetMainIcon assets\OLED Engine.ico
 Persistent
+InstallKeybdHook()    ; Wake.ahk installs the mouse hook (~*WheelUp/Down); without the keyboard hook, A_TimeIdlePhysical ignores all keypresses
 ListLines False
 ProcessSetPriority("BelowNormal")
 ; Opt out of Windows power throttling (EcoQoS) and timer coalescing so the 40-120 ms timers stay on time with Settings closed

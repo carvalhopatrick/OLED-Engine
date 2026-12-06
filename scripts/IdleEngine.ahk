@@ -195,8 +195,11 @@ CheckIdleActivity() {
     prevRButtonDown := rBtnDown
     prevExtraBtnsDown := extraBtnsDown
 
-curTimeIdle := A_TimeIdlePhysical
-    inputHappened := (curTimeIdle < prevTimeIdle) || mouseClicked
+    static prevIdleCheckTick := 0
+    idleCheckDt := prevIdleCheckTick ? (now - prevIdleCheckTick) : 0
+    prevIdleCheckTick := now
+    curTimeIdle := A_TimeIdlePhysical
+    inputHappened := (curTimeIdle < prevTimeIdle) || (idleCheckDt > 30 && curTimeIdle < prevTimeIdle + idleCheckDt - 25) || mouseClicked
     prevTimeIdle := curTimeIdle
 
     if (!inputHappened && IsGamepadDeliberate(&lastGamepadPackets)) {
