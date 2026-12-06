@@ -705,7 +705,6 @@ ResetAllIdleTimers()
 
 RestoreDesktopIconsImmediate()
 RestoreSystemCursors()
-SetTimer(DesktopClickDeselectWatch, 30)    ; clears the icon selection when empty desktop space is clicked (see-through icon list)
 
 initPt := Buffer(8, 0)
 if DllCall("GetCursorPos", "Ptr", initPt.Ptr) {
