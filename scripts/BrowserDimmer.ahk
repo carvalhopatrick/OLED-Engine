@@ -11,13 +11,22 @@
 ;   BrowserChromeKeys, BrowserIsAddressBarFocused, BrowserChromeTick
 ; ==============================================================================
 
+BrowserChromeSetPeriod(ms) {
+    static curPeriod := 0
+    if (ms = curPeriod) {
+        return
+    }
+    curPeriod := ms
+    SetTimer(BrowserChromeTick, ms)
+}
+
 BrowserChromeApplySettings() {
     global Browser_Dim_Enabled, BrowserScanTick, BrowserPreviewUntil
     BrowserScanTick := 0
     if (Browser_Dim_Enabled || A_TickCount < BrowserPreviewUntil) {
-        SetTimer(BrowserChromeTick, 50)
+        BrowserChromeSetPeriod(50)
     } else {
-        SetTimer(BrowserChromeTick, 0)
+        BrowserChromeSetPeriod(0)
         BrowserChromeClear()
     }
 }
@@ -795,7 +804,7 @@ BrowserIsAddressBarFocused(e) {
 ; The only timer of this feature: finds windows, handles hover / keys / focus / open menus, fades and positions overlays
 BrowserChromeTick() {
     global BrowserOverlays, BrowserScanTick, BrowserPreviewUntil, BrowserPreviewPct, BrowserPreviewFadeMs
-    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms
+    global Browser_Dim_Enabled, Browser_Dim_Percent, Browser_Dim_Delay_Sec, Browser_Dim_VideoOnly, Browser_Dim_Fade_Ms, Browser_Dim_UseUIA
     global isSessionLocked, isAutomationPaused
     static lastTick := 0
     now := A_TickCount
@@ -807,7 +816,9 @@ BrowserChromeTick() {
         lastTick := 0
         BrowserChromeClear()
         if (!Browser_Dim_Enabled && !preview) {
-            SetTimer(BrowserChromeTick, 0)
+            BrowserChromeSetPeriod(0)
+        } else {
+            BrowserChromeSetPeriod(300)
         }
         return
     }
@@ -832,6 +843,7 @@ BrowserChromeTick() {
             BrowserChromeScan()
         }
         if (BrowserOverlays.Count = 0) {
+            BrowserChromeSetPeriod(300)
             return
         }
         oldCtx := DllCall("SetThreadDpiAwarenessContext", "Ptr", -4, "Ptr")    ; real pixels on mixed-scaling setups
@@ -839,9 +851,9 @@ BrowserChromeTick() {
         DllCall("GetCursorPos", "Ptr", pt)
         cx := NumGet(pt, 0, "Int")
         cy := NumGet(pt, 4, "Int")
-        under := DllCall("WindowFromPoint", "Int64", NumGet(pt, 0, "Int64"), "Ptr")
-        underRoot := under ? DllCall("GetAncestor", "Ptr", under, "UInt", 2, "Ptr") : 0
-        underOwner := under ? DllCall("GetAncestor", "Ptr", under, "UInt", 3, "Ptr") : 0
+        underChecked := false
+        underRoot := 0
+        underOwner := 0
         fg := DllCall("GetForegroundWindow", "Ptr")
         fgOwner := fg ? DllCall("GetAncestor", "Ptr", fg, "UInt", 3, "Ptr") : 0
         keyUsed := BrowserChromeKeys(&typingKey)
@@ -850,6 +862,7 @@ BrowserChromeTick() {
         full := Round(Max(0, Min(100, pct)) * 2.55)
         fadeMs := preview ? (IsSet(BrowserPreviewFadeMs) ? BrowserPreviewFadeMs : 350) : (IsSet(Browser_Dim_Fade_Ms) ? Browser_Dim_Fade_Ms : 350)
         step := (fadeMs <= 0) ? 255 : Max(1, Round(255 * dt / fadeMs))
+        anyFast := preview
 
        for hwnd, e in BrowserOverlays {
             try {
@@ -859,6 +872,7 @@ BrowserChromeTick() {
                     e.alpha := 0
                     e.last := now
                     BrowserChromePlace(e)
+                    anyFast := true
                     continue
                 }
                 if blocked {
@@ -866,6 +880,9 @@ BrowserChromeTick() {
                     if (e.alpha > 0) {
                         e.alpha := Max(0, e.alpha - step)
                         BrowserChromePlace(e)
+                        if (e.alpha > 0) {
+                            anyFast := true
+                        }
                     }
                     continue
                 }
@@ -880,8 +897,15 @@ BrowserChromeTick() {
                 }
                 isFg := (fgOwner = hwnd)
                 inStrip := (cx >= e.x && cx < e.x + e.w && cy >= e.y && cy < e.y + e.bh)
+                inSide := BrowserChromeInSide(e, cx, cy)
+                if ((inStrip || inSide) && !underChecked) {
+                    underChecked := true
+                    under := DllCall("WindowFromPoint", "Int64", NumGet(pt, 0, "Int64"), "Ptr")
+                    underRoot := under ? DllCall("GetAncestor", "Ptr", under, "UInt", 2, "Ptr") : 0
+                    underOwner := under ? DllCall("GetAncestor", "Ptr", under, "UInt", 3, "Ptr") : 0
+                }
                 hoverStrip := (inStrip && (underOwner = hwnd || underRoot = hwnd))
-                hoverSide := (BrowserChromeInSide(e, cx, cy) && (underOwner = hwnd || underRoot = hwnd))    ; [side-dim]
+                hoverSide := (inSide && (underOwner = hwnd || underRoot = hwnd))    ; [side-dim]
                 hasPopup := false
                 if isFg {
                     if (now - e.popTick >= 150) {        ; the popup scan walks every window: ~7x per second is plenty
@@ -895,18 +919,22 @@ BrowserChromeTick() {
 
                 addrFocused := false
                 if isFg {
-                    uiaFocus := BrowserIsAddressBarFocused(e)
-                    if (uiaFocus >= 0) {
-                        addrFocused := (uiaFocus = 1)
-                        e.typing := addrFocused
+                    if (Browser_Dim_UseUIA && (hoverStrip || hoverSide || hasPopup || keyUsed)) {
+                        addrFocused := false    ; already awake this tick: skip cross-process UIA query
                     } else {
-                        if ((hoverStrip && GetKeyState("LButton", "P")) || (keyUsed && typingKey) || hasPopup) {
-                            e.typing := true
+                        uiaFocus := BrowserIsAddressBarFocused(e)
+                        if (uiaFocus >= 0) {
+                            addrFocused := (uiaFocus = 1)
+                            e.typing := addrFocused
+                        } else {
+                            if ((hoverStrip && GetKeyState("LButton", "P")) || (keyUsed && typingKey) || hasPopup) {
+                                e.typing := true
+                            }
+                            if (e.typing && (!hasPopup && (GetKeyState("Enter", "P") || GetKeyState("Escape", "P") || (GetKeyState("LButton", "P") && !hoverStrip)))) {
+                                e.typing := false
+                            }
+                            addrFocused := e.typing
                         }
-                        if (e.typing && (!hasPopup && (GetKeyState("Enter", "P") || GetKeyState("Escape", "P") || (GetKeyState("LButton", "P") && !hoverStrip)))) {
-                            e.typing := false
-                        }
-                        addrFocused := e.typing
                     }
                 } else {
                     e.typing := false
@@ -926,14 +954,19 @@ BrowserChromeTick() {
                     }
                 }
                 target := want ? full : 0
+                prevAlpha := e.alpha
                 if (e.alpha < target) {
                     e.alpha := Min(target, e.alpha + step)
                 } else if (e.alpha > target) {
                     e.alpha := Max(target, e.alpha - step)
                 }
+                if (e.alpha != target || e.alpha != prevAlpha || hoverStrip || hoverSide) {
+                    anyFast := true
+                }
                 BrowserChromePlace(e)
             }
         }
+        BrowserChromeSetPeriod(anyFast ? 50 : 120)
    } finally {
         if oldCtx {
             DllCall("SetThreadDpiAwarenessContext", "Ptr", oldCtx, "Ptr")
