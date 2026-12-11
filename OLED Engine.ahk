@@ -491,6 +491,35 @@ SyncWakeAllChecks(src, *) {
     MarkSettingsDirty()
 }
 
+; Shared "Ignore keep-awake display requests" checkbox, one per monitor tab.
+; Mirrors across all monitor tabs (like WakeAllChecks); Apply saves the shared value.
+IgnoreKeepAwakeChecks() {
+    static arr := []
+    return arr
+}
+AddIgnoreKeepAwakeSection(g, lay, darkMode, reset := false) {
+    arr := IgnoreKeepAwakeChecks()
+    if reset {
+        arr.Length := 0
+    }
+    AddSectionBox(g, lay.bx, 624, lay.bw, 50, "Keep-Awake Compatibility", darkMode)
+    chk := g.AddCheckbox("x" lay.ix " y646 w" lay.iw " Checked" GetIgnoreDisplayKeepAwake(), "Ignore keep-awake display requests (PowerToys Awake, etc.)")
+    StyleControlTheme(chk, darkMode)
+    RegisterTip(chk, "Ignores Windows' system-wide display-on flag (ES_DISPLAY_REQUIRED) when detecting playing video. Enable this if a keep-awake utility like PowerToys Awake ('Keep screen on') causes browsers to falsely show as 'Video playing' and prevents dimming. Browser videos are still detected via Windows Media Session and browser audio. Shared across all monitor tabs.")
+    chk.OnEvent("Click", SyncIgnoreKeepAwakeChecks)
+    arr.Push(chk)
+    return chk
+}
+SyncIgnoreKeepAwakeChecks(src, *) {
+    v := src.Value
+    for c in IgnoreKeepAwakeChecks() {
+        if (c.Hwnd != src.Hwnd) {
+            try c.Value := v
+        }
+    }
+    MarkSettingsDirty()
+}
+
 ; Builds the "Wake: [Move | Click | Move + Click]" control on a monitor tab (identical on every tab)
 AddWakeDropdown(g, lay, darkMode, monIdx, monLabel) {
     ddlW := 104
@@ -4708,6 +4737,7 @@ OpenSettingsGui(initialTab := 0) {
         btnResetPri := g.AddButton("x" (lay.ir - lay.rstW) " y490 w" lay.rstW " h26", "Reset Defaults")
         RegisterTip(btnResetPri, "Restores Monitor 1 delays, dim levels, fade speed, and HDR options to their default values.")
         AddLiveStatusBox(g, UI_Dark_Mode, priIdx, true, 1)
+        chkPriIgnoreKeepAwake := AddIgnoreKeepAwakeSection(g, lay, UI_Dark_Mode, true)
 
         prevPriSdrVal := (Primary_Dim_Percent < 100) ? Primary_Dim_Percent : 75
         prevPriHdrVal := (Primary_HDR_Dim_Percent < 100) ? Primary_HDR_Dim_Percent : 75
@@ -4851,6 +4881,8 @@ OpenSettingsGui(initialTab := 0) {
             chkPriGentle.Value := 0,
             chkPriWakeAll.Value := 0,
             SyncWakeAllChecks(chkPriWakeAll),
+            chkPriIgnoreKeepAwake.Value := 0,
+            SyncIgnoreKeepAwakeChecks(chkPriIgnoreKeepAwake),
             SetControlsEnabled(allMainCtrls, true),
             swEntry := EnsureHdrSwitchEntry(swPriHdr, priIdx, priHdrInfo.supported, liveHdr, true),
             UpdateSdrHdrSwitchVisual(swPriHdr, priHdrInfo.supported, IsObject(swEntry) ? swEntry.enabled : liveHdr, true),
@@ -5897,6 +5929,7 @@ OpenSettingsGui(initialTab := 0) {
             SetSoundSelections(ddlDimSound.Text, ddlWakeSound.Text),
             SetWakeMode(MonitorGetPrimary(), ddlPriWake.Value),
             SetWakeAllMonitors(chkPriWakeAll.Value),
+            SetIgnoreDisplayKeepAwake(chkPriIgnoreKeepAwake.Value),
             SetGentleDim(MonitorGetPrimary(), chkPriGentle.Value),
             CommitBrowserTab(),
             NeverDim.SetShare(chkShareNever.Value),
@@ -6118,6 +6151,7 @@ BuildExtraMonitorTab(g, tabs, tabIdx, mIdx, darkMode) {
     btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y490 w" lay.rstW " h26", "Reset Defaults")
     RegisterTip(btnReset, "Restores " monLabel " delays, dim levels, fade speed, and HDR options to their default values.")
     AddLiveStatusBox(g, darkMode, mIdx, false, tabIdx)
+    chkIgnoreKeepAwake := AddIgnoreKeepAwakeSection(g, lay, darkMode)
 
     prevSdrVal := (dimPctInit < 100) ? dimPctInit : 73
     prevHdrVal := (hdrDimInit < 100) ? hdrDimInit : 73
@@ -6228,6 +6262,7 @@ BuildExtraMonitorTab(g, tabs, tabIdx, mIdx, darkMode) {
         sldHdrDark.Value := 73, txtHdrDark.Text := "73%", chkHdrBlk.Value := 0,
         sldFade.Value := 300, txtFade.Text := "300 ms", chkGentle.Value := 0,
         chkWakeAll.Value := 0, SyncWakeAllChecks(chkWakeAll),
+        chkIgnoreKeepAwake.Value := 0, SyncIgnoreKeepAwakeChecks(chkIgnoreKeepAwake),
         SetControlsEnabled(allCtrls, true),
        curInfo := GetMonitorHdrInfo(mIdx),
         UpdateSdrHdrSwitchVisual(swMon, curInfo.supported, curInfo.enabled, true),
@@ -6247,7 +6282,7 @@ BuildExtraMonitorTab(g, tabs, tabIdx, mIdx, darkMode) {
         chkAuto: chkAuto, ddlWake: ddlWake, chkHdrSdr: chkHdrSdr, chkCompSdr: chkCompSdr,
         edtSdrDesk: edtSdrDesk, edtSdrNorm: edtSdrNorm, edtSdrComp: edtSdrComp, edtSdrPause: edtSdrPause,
         edtHdrDesk: edtHdrDesk, edtHdrNorm: edtHdrNorm, edtHdrComp: edtHdrComp, edtHdrPause: edtHdrPause,
-        sldDark: sldDark, sldHdrDark: sldHdrDark, sldFade: sldFade, chkGentle: chkGentle, chkWakeAll: chkWakeAll
+        sldDark: sldDark, sldHdrDark: sldHdrDark, sldFade: sldFade, chkGentle: chkGentle, chkWakeAll: chkWakeAll, chkIgnoreKeepAwake: chkIgnoreKeepAwake
     }
 }
 
@@ -7293,6 +7328,7 @@ CommitSettingsFromGui(
         SetExtraMonSetting(mIdx, "Auto",          mc.chkAuto.Value)
         SetWakeMode(mIdx, mc.ddlWake.Value)
         SetWakeAllMonitors(mc.chkWakeAll.Value)
+        SetIgnoreDisplayKeepAwake(mc.chkIgnoreKeepAwake.Value)
         SetGentleDim(mIdx, mc.chkGentle.Value)
         SetExtraMonSetting(mIdx, "HdrSdrMode",    mc.chkHdrSdr.Value)
         SetExtraMonSetting(mIdx, "CompAutoSdr",   mc.chkCompSdr.Value)

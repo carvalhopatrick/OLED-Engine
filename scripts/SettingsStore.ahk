@@ -94,6 +94,18 @@ GetWakeAllMonitors() {
 SetWakeAllMonitors(on) {
     WakeAllStore()[1] := !!on
 }
+
+; Global switch: ignore Windows' system-wide ES_DISPLAY_REQUIRED flag in video detection (off by default)
+IgnoreDisplayKeepAwakeStore() {
+    static v := [false]
+    return v
+}
+GetIgnoreDisplayKeepAwake() {
+    return IgnoreDisplayKeepAwakeStore()[1]
+}
+SetIgnoreDisplayKeepAwake(on) {
+    IgnoreDisplayKeepAwakeStore()[1] := !!on
+}
 LoadWakeModes() {
     global IniPath
     SetWakeAllMonitors(IniRead(IniPath, "WakeMode", "AllMonitors", "0") = "1")
@@ -370,6 +382,7 @@ LoadSettingsFromIni() {
 
     LoadWakeModes()
     LoadGentleDims()
+    SetIgnoreDisplayKeepAwake(IniRead(IniPath, "General", "IgnoreDisplayKeepAwake", "0") = "1")
 
     if !FileExist(IniPath) {
         SaveSettingsToIni()
@@ -422,6 +435,7 @@ SaveSettingsToIni() {
 
     SaveWakeModes()
     SaveGentleDims()
+    IniWrite(GetIgnoreDisplayKeepAwake() ? 1 : 0, IniPath, "General", "IgnoreDisplayKeepAwake")
 
     IniWrite((IsSet(Primary_Auto_Enabled) && Primary_Auto_Enabled) ? 1 : 0, IniPath, "Monitor1", "Auto")
 

@@ -368,6 +368,11 @@ ClassifyWindowContext(snap, monIdx) {
         ; [stuck-fix] ES_DISPLAY_REQUIRED is system-wide: a video player (MPC-HC...) playing or even paused on another monitor
         ; made every browser window look like a playing video. Only trust it when the browser has no media session of its own
         ; (Windows knows nothing about it) and no video player is running that could be the one asking.
+        ; When ES_DISPLAY_REQUIRED is suppressed (e.g. PowerToys Awake), still detect audible windowed browser videos
+        if (GetIgnoreDisplayKeepAwake() && !IsWindowCoveredOnMonitor(snap.hwnd, monIdx)
+            && QueryGsmtcPlaybackState(snap.exe) = 0 && HasActiveAudioSession(snap.pid, snap.exe)) {
+            return "movie_playing"
+        }
         if (IsDisplayRequestedByApp() && !IsWindowCoveredOnMonitor(snap.hwnd, monIdx)
             && QueryGsmtcPlaybackState(snap.exe) = 0 && !IsVideoPlayerProcessRunning()) {
             return "movie_playing"
@@ -559,6 +564,16 @@ IsMediaActivelyPlaying(hwnd, pid, exeName, cachedTitle := "") {
 ; after the last positive reading so a short gap can't flip the screen between "playing" and "idle".
 IsDisplayRequestedByApp() {
     static lastPollTick := 0, lastTrueTick := 0, lastRaw := false, lastLogged := false
+    if GetIgnoreDisplayKeepAwake() {
+        if lastLogged {
+            lastLogged := false
+            try DebugLogEvent("Display kept on by an app (ES_DISPLAY_REQUIRED): ignored (keep-awake suppression enabled)")
+        }
+        lastPollTick := 0
+        lastRaw := false
+        lastTrueTick := 0
+        return false
+    }
     now := A_TickCount
     if (now - lastPollTick >= 400) {
         lastPollTick := now
