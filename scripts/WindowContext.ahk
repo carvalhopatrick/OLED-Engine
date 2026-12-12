@@ -261,7 +261,7 @@ ClassifyBrowserContext(snap, monIdx, isFs, isMax) {
     ; builds) - the browser has an audible audio session while fullscreen / maximized.
     playing := (pb = 4)
     if (!playing && full && pb != 5 && pb != 3) {
-        try playing := HasActiveAudioSession(snap.pid, snap.exe)
+        try playing := HasSustainedBrowserAudio(snap.pid, snap.exe)
     }
     if playing {
         lastMediaSeen[key] := now, lastMediaTitle[key] := snap.title
@@ -370,7 +370,7 @@ ClassifyWindowContext(snap, monIdx) {
         ; (Windows knows nothing about it) and no video player is running that could be the one asking.
         ; When ES_DISPLAY_REQUIRED is suppressed (e.g. PowerToys Awake), still detect audible windowed browser videos
         if (GetIgnoreDisplayKeepAwake() && !IsWindowCoveredOnMonitor(snap.hwnd, monIdx)
-            && QueryGsmtcPlaybackState(snap.exe) = 0 && HasActiveAudioSession(snap.pid, snap.exe)) {
+            && QueryGsmtcPlaybackState(snap.exe) = 0 && HasSustainedBrowserAudio(snap.pid, snap.exe)) {
             return "movie_playing"
         }
         if (IsDisplayRequestedByApp() && !IsWindowCoveredOnMonitor(snap.hwnd, monIdx)
@@ -971,6 +971,30 @@ HasActiveAudioSession(targetPid, targetExe, maxAgeMs := 800) {
     return isActive
 }
 
+; Requires continuous audible browser audio for at least minMs (default 3 s) before treating a browser
+; without a GSMTC media session as "Video playing". Prevents brief notification chimes (e.g. Chrome
+; web notifications) from resetting the idle timer or waking a dimmed monitor.
+HasSustainedBrowserAudio(targetPid, targetExe, minMs := 3000) {
+    static activeRuns := Map()
+    key := StrLower(targetExe)
+    if (key = "") {
+        return false
+    }
+    now := A_TickCount
+    if !HasActiveAudioSession(targetPid, targetExe) {
+        if activeRuns.Has(key) {
+            activeRuns.Delete(key)
+        }
+        return false
+    }
+    if (!activeRuns.Has(key) || (now - activeRuns[key].lastTick) > 2000) {
+        activeRuns[key] := { since: now, lastTick: now }
+        return false
+    }
+    activeRuns[key].lastTick := now
+    return (now - activeRuns[key].since) >= minMs
+}
+
 IsWindowFullscreenOnMonitor(hwnd, monIndex) {
     if !hwnd || !WinExist("ahk_id " hwnd)
         return false
@@ -1380,7 +1404,7 @@ GetMoviePlayingMonitors() {
                         if (WinGetMinMax("ahk_id " w.hwnd) = 1 || w.fsMon > 0) {
                             wPid := 0
                             try wPid := WinGetPID("ahk_id " w.hwnd)
-                            if (wPid > 0 && HasActiveAudioSession(wPid, w.exe)) {
+                            if (wPid > 0 && HasSustainedBrowserAudio(wPid, w.exe)) {
                                 playing := true
                                 break
                             }
