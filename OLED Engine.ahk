@@ -9420,35 +9420,35 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
     StyleControlTheme(chkOn, dark)
     chkOn.SetFont("s9.5 bold " (dark ? "cFFFFFF" : "c000000"), "Segoe UI")
 
-    boxIdle := AddSectionBox(g, lay.bx, 72, lay.bw, 102, "Idle Delay && Size", dark)
+    boxIdle := AddSectionBox(g, lay.bx, 72, lay.bw, 108, "Idle Delay && Size", dark)
     tDelay := g.AddText("x" lay.ix " y96 w" lay.lblW " +0x100", "Dim after (s)")
     edtDelay := g.AddEdit("x" lay.e1 " y93 w" lay.edW " Number Limit4")
     udDelay := g.AddUpDown("+0x80 Range1-3600", Browser_Dim_Delay_Sec)
-    chkVid := g.AddCheckbox("x" lay.ix " y124 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
-    chkMaxOnly := g.AddCheckbox("x" lay.ix " y146 w" (lay.c2x + 12 - lay.ix) " Checked" Browser_Dim_MaximizedOnly, "Only when the browser window is maximized")
+    chkVid := g.AddCheckbox("x" lay.ix " y124 w" (lay.c2x + 12 - lay.ix) " h22 Checked" Browser_Dim_VideoOnly, "Only while a video is playing on the browser's monitor")
+    chkMaxOnly := g.AddCheckbox("x" lay.ix " y150 w" lay.iw " h22 Checked" Browser_Dim_MaximizedOnly, "Only when the browser window is maximized")
 
-    boxDim := AddSectionBox(g, lay.bx, 180, lay.bw, 144, "Dim Level && Fade  (0% = Disabled)", dark)
-    tLvl := g.AddText("x" lay.ix " y202 w" lay.dLblW " +0x100", "Dim Level")
-    sld := g.AddSlider("x" lay.dSldX " y200 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
-    txtPct := g.AddText("x" lay.dPctX " y202 w44 +0x100", Browser_Dim_Percent "%")
-    chkBlk := g.AddCheckbox("x" lay.dChkX " y201 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
+    boxDim := AddSectionBox(g, lay.bx, 186, lay.bw, 144, "Dim Level && Fade  (0% = Disabled)", dark)
+    tLvl := g.AddText("x" lay.ix " y208 w" lay.dLblW " +0x100", "Dim Level")
+    sld := g.AddSlider("x" lay.dSldX " y206 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-100", Browser_Dim_Percent)
+    txtPct := g.AddText("x" lay.dPctX " y208 w44 +0x100", Browser_Dim_Percent "%")
+    chkBlk := g.AddCheckbox("x" lay.dChkX " y207 w" lay.dChkW " Checked" (Browser_Dim_Percent = 100), "Blackout")
 
-    tFade := g.AddText("x" lay.ix " y232 w" lay.dLblW " +0x100", "Fade Speed")
-    sldFade := g.AddSlider("x" lay.dSldX " y230 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
-    txtFade := g.AddText("x" lay.dPctX " y232 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
+    tFade := g.AddText("x" lay.ix " y238 w" lay.dLblW " +0x100", "Fade Speed")
+    sldFade := g.AddSlider("x" lay.dSldX " y236 w" lay.dSldW " NoTicks ToolTip +AltSubmit Range0-2000", Browser_Dim_Fade_Ms)
+    txtFade := g.AddText("x" lay.dPctX " y238 w" (lay.ir - lay.dPctX) " +0x100", FormatBrowserFade(Browser_Dim_Fade_Ms))
 
-    div := g.AddText("x" lay.ix " y262 w" lay.iw " h2 0x10")
-    btnTest := g.AddButton("x" lay.ix " y270 w132 h26", "Test Dim (3s)")
-    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y270 w" lay.rstW " h26", "Reset Defaults")
-    txtStat := g.AddText("x" lay.ix " y300 w" lay.iw " h18 +0x100", "")
+    div := g.AddText("x" lay.ix " y268 w" lay.iw " h2 0x10")
+    btnTest := g.AddButton("x" lay.ix " y276 w132 h26", "Test Dim (3s)")
+    btnReset := g.AddButton("x" (lay.ir - lay.rstW) " y276 w" lay.rstW " h26", "Reset Defaults")
+    txtStat := g.AddText("x" lay.ix " y306 w" lay.iw " h18 +0x100", "")
 
     for c in [tDelay, edtDelay, udDelay, chkVid, chkMaxOnly, tLvl, sld, txtPct, chkBlk, tFade, sldFade, txtFade, div, btnTest, btnReset] {
         StyleControlTheme(c, dark)
     }
     StyleControlTheme(txtStat, dark, true)
 
-    boxHelp := AddSectionBox(g, lay.bx, 330, lay.bw, 62, "How It Works", dark)
-    helpY := 350
+    boxHelp := AddSectionBox(g, lay.bx, 336, lay.bw, 62, "How It Works", dark)
+    helpY := 356
     helpLines := []
     for line in ["• Covers only tabs, address bar, and bookmarks; wakes on hover, menus, or address-bar shortcuts."
         , "• Hidden in fullscreen. Fallback height applies to Firefox; add missing .exe names on General."] {
@@ -9458,7 +9458,7 @@ BuildBrowserTab(g, dark, tabIdx := 4, tabs := "") {
         t.GetPos(, , , &lineH)
         helpY += lineH + 3
     }
-    boxHelp.Move(, , , helpY - 330 + 4)
+    boxHelp.Move(, , , helpY - 336 + 4)
     ; the Fallback height box and the "Force fallback height" switch (logic lives in Zone Dimming) are drawn in the top box
     ZoneDimming.BuildBrowserTabUI(g, tabs, tabIdx, lay.bx, helpY + 8, lay.bw
         , { lx: lay.c2x, ly: 96, lw: lay.lblW, ex: lay.e2, ey: 93, ew: lay.edW
